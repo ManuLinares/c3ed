@@ -34,6 +34,7 @@ jobs:
             libxext-dev \
             libxrandr-dev \
             libxkbcommon-dev \
+            libwayland-dev \
             libgl1-mesa-dev
 
       - name: Create dist directory
@@ -45,6 +46,15 @@ jobs:
           c3c build linux
           cd build
           zip -9 ../dist_release/c3ed-linux.zip c3ed
+          rm -f c3ed
+          cd ..
+
+      # Needs the Wayland libraries to start, but also runs on X11.
+      - name: Build & Package Linux with Wayland
+        run: |
+          c3c build linux -D WAYLAND
+          cd build
+          zip -9 ../dist_release/c3ed-linux-wayland.zip c3ed
           rm -f c3ed
           cd ..
 
@@ -83,12 +93,14 @@ jobs:
         run: |
           gh release create "${{ github.ref_name }}" \
             dist_release/c3ed-linux.zip \
+            dist_release/c3ed-linux-wayland.zip \
             dist_release/c3ed-windows.zip \
             dist_release/c3ed-macos.zip \
             --title "c3ed ${{ github.ref_name }}" \
             --generate-notes || \
           gh release upload "${{ github.ref_name }}" \
             dist_release/c3ed-linux.zip \
+            dist_release/c3ed-linux-wayland.zip \
             dist_release/c3ed-windows.zip \
             dist_release/c3ed-macos.zip \
             --clobber
