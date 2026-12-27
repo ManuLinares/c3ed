@@ -1,345 +1,154 @@
+<* Colors for C3 code, from the lexer of c3ls. *>
 module c3ed::syntax;
-import std, c3ed::config;
+import std, analyzer, c3ed::config;
 
-enum LineState : char
+enum TokenType : (Color color)
 {
-	NORMAL,
-	IN_BLOCK_COMMENT,
-	IN_CONTRACT_COMMENT,
-	IN_RAW_STRING
+	DEFAULT        { { 226, 232, 240, 255 } },
+	KEYWORD        { { 255, 123, 114, 255 } },
+	TYPE           { { 126, 231, 135, 255 } },
+	ATTRIBUTE      { { 255, 166, 87, 255 } },
+	DIRECTIVE      { { 255, 123, 114, 255 } },
+	BUILTIN        { { 210, 168, 255, 255 } },
+	FUNCTION       { { 210, 168, 255, 255 } },
+	NUMBER         { { 121, 192, 255, 255 } },
+	STRING_LITERAL { { 165, 214, 255, 255 } },
+	COMMENT        { { 139, 148, 158, 255 } },
+	CONTRACT       { { 165, 180, 198, 255 } },
+	OPERATOR       { { 255, 123, 114, 255 } },
+	DELIMITER      { { 201, 209, 217, 255 } },
 }
 
-enum TokenType : (Color color, String[] keywords)
+<* A comment, contract or string over several lines. *>
+struct LongToken
 {
-	DEFAULT { { 226, 232, 240, 255 }, { } },
-
-	KEYWORD { { 255, 123, 114, 255 }, {
-		"alias", "assert", "asm", "attrdef", "attrgroup", "attrmacro", "bitstruct", "break",
-		"case", "catch", "cenum", "const", "constdef", "constset", "continue", "default",
-		"defer", "distinct", "do", "else", "enum", "extern", "false", "faultconst", "faultdef",
-		"faultset", "fn", "for", "foreach", "foreach_r", "if", "import", "inline", "interface",
-		"lengthof", "macro", "module", "nextcase", "null", "return", "scope", "static", "struct",
-		"switch", "tlocal", "true", "try", "typedef", "union", "var", "while", "excuse"
-	} },
-
-	TYPE { { 126, 231, 135, 255 }, {
-		"any", "void", "bool", "char", "double", "float", "float16", "bfloat", "bfloat16",
-		"float128", "int128", "int", "ichar", "iptr", "sz", "long", "short", "uint128",
-		"uint", "ulong", "uptr", "ushort", "usz", "typeid", "fault", "untypedlist",
-		"$Typeof", "$Typefrom"
-	} },
-
-	ATTRIBUTE { { 255, 166, 87, 255 }, {
-		"@align", "@allow_deprecated", "@benchmark", "@bigendian", "@builtin", "@callconv",
-		"@cname", "@compact", "@const", "@constinit", "@deprecated", "@dynamic", "@export",
-		"@feat", "@finalizer", "@format", "@if", "@init", "@inline", "@jump", "@link",
-		"@littleendian", "@local", "@maydiscard", "@mustinit", "@naked", "@noalias",
-		"@nodiscard", "@noinit", "@noinline", "@nopadding", "@norecurse", "@noreturn",
-		"@nosanitize", "@nostrip", "@obfuscate", "@operator", "@operator_r", "@operator_s",
-		"@optional", "@overlap", "@packed", "@private", "@public", "@pure", "@reflect",
-		"@safeinfer", "@safemacro", "@section", "@simd", "@tag", "@test", "@unused",
-		"@used", "@wasm", "@weak", "@weaklink", "@winmain"
-	} },
-
-	DIRECTIVE { { 255, 123, 114, 255 }, {
-		"$assert", "$case", "$concat", "$default", "$defined", "$echo", "$else", "$embed",
-		"$endfor", "$endforeach", "$endif", "$endswitch", "$error", "$eval", "$exec", "$expand",
-		"$feat", "$feature", "$for", "$foreach", "$if", "$include", "$reflect", "$stringify",
-		"$switch", "$vaarg", "$vaexpr", "$varef"
-	} },
-
-	BUILTIN { { 210, 168, 255, 255 }, {
-		"$$abs", "$$acos", "$$asin", "$$atan", "$$any_make", "$$atomic_load", "$$atomic_store",
-		"$$atomic_fetch_exchange", "$$atomic_fetch_add", "$$atomic_fetch_sub", "$$atomic_fetch_and",
-		"$$atomic_fetch_nand", "$$atomic_fetch_or", "$$atomic_fetch_xor", "$$atomic_fetch_max",
-		"$$atomic_fetch_min", "$$atomic_fetch_inc_wrap", "$$atomic_fetch_dec_wrap", "$$bitreverse",
-		"$$breakpoint", "$$bswap", "$$ceil", "$$compare_exchange", "$$copysign", "$$cos", "$$cosh",
-		"$$clz", "$$ctz", "$$add", "$$div", "$$mod", "$$mul", "$$neg", "$$sub", "$$exp", "$$exp2",
-		"$$exp10", "$$expect", "$$expect_with_probability", "$$fence", "$$floor", "$$fma",
-		"$$fmuladd", "$$frameaddress", "$$fshl", "$$fshr", "$$gather", "$$get_rounding_mode",
-		"$$int_to_mask", "$$log", "$$log2", "$$log10", "$$matrix_mul", "$$matrix_transpose",
-		"$$mask_to_int", "$$masked_load", "$$masked_store", "$$max", "$$memcpy", "$$memcpy_inline",
-		"$$memmove", "$$memset", "$$memset_inline", "$$min", "$$nearbyint", "$$overflow_add",
-		"$$overflow_mul", "$$overflow_sub", "$$popcount", "$$pow", "$$pow_int", "$$prefetch",
-		"$$reduce_add", "$$reduce_and", "$$reduce_fadd", "$$reduce_fmul", "$$reduce_max",
-		"$$reduce_min", "$$reduce_mul", "$$reduce_or", "$$reduce_xor", "$$reverse", "$$returnaddress",
-		"$$rint", "$$rnd", "$$round", "$$roundeven", "$$sat_add", "$$sat_shl", "$$sat_sub",
-		"$$sat_mul", "$$scatter", "$$select", "$$set_rounding_mode", "$$sprintf", "$$str_find",
-		"$$str_hash", "$$str_lower", "$$str_pascalcase", "$$str_replace", "$$str_upper",
-		"$$str_snakecase", "$$swizzle", "$$swizzle2", "$$sin", "$$sinh", "$$sqrt", "$$syscall",
-		"$$sysclock", "$$tan", "$$tanh", "$$trap", "$$trunc", "$$unaligned_load", "$$unaligned_store",
-		"$$unreachable", "$$veccomplt", "$$veccomple", "$$veccompgt", "$$veccompge", "$$veccompeq",
-		"$$veccompne", "$$volatile_load", "$$volatile_store", "$$wasm_memory_size", "$$wasm_memory_grow",
-		"$$wstr16", "$$wstr32", "$$DATE", "$$FILE", "$$FILEPATH", "$$FUNC", "$$FUNCTION", "$$LINE",
-		"$$LINE_RAW", "$$MODULE", "$$BENCHMARK_NAMES", "$$BENCHMARK_FNS", "$$TEST_NAMES", "$$TEST_FNS",
-		"$$TIME"
-	} },
-
-	FUNCTION       { { 210, 168, 255, 255 }, { } },
-	NUMBER         { { 121, 192, 255, 255 }, { } },
-	STRING_LITERAL { { 165, 214, 255, 255 }, { } },
-	COMMENT        { { 139, 148, 158, 255 }, { } },
-	CONTRACT       { { 165, 180, 198, 255 }, { } },
-	OPERATOR       { { 255, 123, 114, 255 }, { } },
-	DELIMITER      { { 201, 209, 217, 255 }, { } }
+	BytePos start;
+	<* Past its last byte. *>
+	BytePos end;
 }
 
-fn TokenType match_word_token(String w, bool is_fn)
+struct CodeScanner
 {
-	if (w.len == 0) return DEFAULT;
+	AnalyzerContext context;
+	Lexer lexer;
+}
 
-	char c0 = w[0];
+fn void CodeScanner.init(&self, String text)
+{
+	self.context.allocator = tmem;
+	self.lexer.init(&self.context, text);
+}
 
-	if (c0 == '@')
+<* The next token. A contract is a single one. *>
+fn Token CodeScanner.next(&self)
+{
+	Token token = lexer::next(&self.lexer);
+	while (token.kind == EOF && !self.is_at_end())
 	{
-		foreach (aw : TokenType.ATTRIBUTE.keywords)
-		{
-			if (aw == w) return ATTRIBUTE;
-		}
-		return DEFAULT;
+		// The lexer stops at a zero byte.
+		lexer::advance(&self.lexer);
+		token = lexer::next(&self.lexer);
 	}
-
-	if (c0 == '$')
+	if (token.kind == DOCS_START)
 	{
-		if (w.len > 1 && w[1] == '$')
-		{
-			foreach (bw : TokenType.BUILTIN.keywords)
-			{
-				if (bw == w) return BUILTIN;
-			}
-		}
-		else
-		{
-			foreach (dw : TokenType.DIRECTIVE.keywords)
-			{
-				if (dw == w) return DIRECTIVE;
-			}
-		}
-		return DEFAULT;
+		lexer::lex_contract(&self.lexer);
+		self.lexer.tokens.clear();
+		token.len = (uint)(self.lexer.buffer.ptr + self.lexer.index - token.text);
 	}
+	return token;
+}
 
-	foreach (kw : TokenType.KEYWORD.keywords)
-	{
-		if (kw == w) return KEYWORD;
-	}
-	foreach (tw : TokenType.TYPE.keywords)
-	{
-		if (tw == w) return TYPE;
-	}
+fn bool CodeScanner.is_at_end(&self) => self.lexer.index >= self.lexer.buffer.len;
 
+<* Sets the type of every byte of `text`. *>
+fn void get_types(String text, TokenType[] types) => @pool()
+{
+	types[..] = DEFAULT;
+	CodeScanner scanner;
+	scanner.init(text);
+	TokenKind previous = EOF;
+	Token token = scanner.next();
+	while (token.kind != EOF)
+	{
+		Token next = scanner.next();
+		TokenType type = previous == BUILTIN ? BUILTIN : get_type(token, next.kind == LPAREN);
+		types[token.text - text.ptr:token.len] = type;
+		previous = token.kind;
+		token = next;
+	}
+}
+
+fn TokenType get_type(Token token, bool is_call) @private
+{
+	TokenKind kind = token.kind;
+	switch (kind)
+	{
+		case LINE_COMMENT:
+		case BLOCK_COMMENT:
+			return COMMENT;
+		case DOCS_START:
+			return CONTRACT;
+		case STRING_LITERAL:
+		case CHAR_LITERAL:
+		case BYTES_LITERAL:
+			return STRING_LITERAL;
+		case TYPE_IDENT:
+		case CONST_IDENT:
+		case CT_TYPE_IDENT:
+			return TYPE;
+		case AT_IDENT:
+		case AT_TYPE_IDENT:
+		case AT_CONST_IDENT:
+			return ATTRIBUTE;
+		case BUILTIN:
+			return BUILTIN;
+		case IDENT:
+			return is_call ? FUNCTION : DEFAULT;
+		case EOS:
+		case COMMA:
+		case DOT:
+		case LBRACE:
+		case RBRACE:
+		case LBRACKET:
+		case RBRACKET:
+		case LPAREN:
+		case RPAREN:
+			return DELIMITER;
+		case ERROR:
+			// A literal without its end.
+			return token.text[0].is_digit() ? NUMBER : get_long_type(token.text[0]);
+		default:
+			break;
+	}
 	switch
 	{
-		case w.len > 1 && (c0 == 'i' || c0 == 'u') && w[1].is_digit():
+		case kind.is_int_literal() || kind.is_float_literal():
+			return NUMBER;
+		case kind.is_base_type():
 			return TYPE;
-		case c0.is_upper():
-			return TYPE;
-		case is_fn:
-			return FUNCTION;
-		default:
+		case kind.is_keyword():
+			return KEYWORD;
+		case kind.is_identifier():
 			return DEFAULT;
+		case kind.ordinal >= TokenKind.CT_ASSERT.ordinal && kind.ordinal <= TokenKind.CT_VAARG.ordinal:
+			return DIRECTIVE;
+		default:
+			return OPERATOR;
 	}
 }
 
-fn LineState lex_state_only(String line, LineState initial_state)
+<* The type of a long token by its first byte. *>
+fn TokenType get_long_type(char first)
 {
-	LineState state = initial_state;
-	sz len          = line.len;
-	sz idx          = 0;
-
-	while (idx < len)
+	switch (first)
 	{
-		char c = line[idx];
-		switch
-		{
-			case state == IN_BLOCK_COMMENT:
-				if (c == '*' && idx + 1 < len && line[idx + 1] == '/')
-				{
-					state = NORMAL;
-					idx++;
-				}
-				idx++;
-
-			case state == IN_CONTRACT_COMMENT:
-				if (c == '*' && idx + 1 < len && line[idx + 1] == '>')
-				{
-					state = NORMAL;
-					idx++;
-				}
-				idx++;
-
-			case state == IN_RAW_STRING:
-				if (c == '`')
-				{
-					state = NORMAL;
-				}
-				idx++;
-
-			case (c == '/' && idx + 1 < len && line[idx + 1] == '/') || (c == '#' && idx + 1 < len && line[idx + 1] == '!'):
-				return state;
-
-			case c == '/' && idx + 1 < len && line[idx + 1] == '*':
-				state = IN_BLOCK_COMMENT;
-				idx += 2;
-
-			case c == '<' && idx + 1 < len && line[idx + 1] == '*' && !(idx > 0 && line[idx - 1] == '['):
-				state = IN_CONTRACT_COMMENT;
-				idx += 2;
-
-			case c == '\\' && idx + 1 < len && line[idx + 1] == '\\':
-				return state;
-
-			case c == '`':
-				state = IN_RAW_STRING;
-				idx++;
-
-			case c == '"' || c == '\'':
-				char q = c;
-				idx++;
-				while (idx < len)
-				{
-					char sc = line[idx];
-					if (sc == '\\' && idx + 1 < len)
-					{
-						idx += 2;
-						continue;
-					}
-					idx++;
-					if (sc == q) break;
-				}
-
-			default:
-				idx++;
-		}
+		case '/':  return COMMENT;
+		case '<':  return CONTRACT;
+		case '"':
+		case '\'':
+		case '`':
+		case 'b':
+		case 'x':  return STRING_LITERAL;
+		default:   return OPERATOR;
 	}
-	return state;
-}
-
-fn LineState lex_slice(String line, LineState initial_state, TokenType[] out_tokens)
-{
-	LineState state = initial_state;
-	sz len          = line.len;
-	sz idx          = 0;
-
-	while (idx < len)
-	{
-		char c = line[idx];
-		switch
-		{
-			case state == IN_BLOCK_COMMENT:
-				out_tokens[idx] = COMMENT;
-				if (c == '*' && idx + 1 < len && line[idx + 1] == '/')
-				{
-					state = NORMAL;
-					idx++;
-					if (idx < len) out_tokens[idx] = COMMENT;
-				}
-				idx++;
-
-			case state == IN_CONTRACT_COMMENT:
-				out_tokens[idx] = CONTRACT;
-				if (c == '*' && idx + 1 < len && line[idx + 1] == '>')
-				{
-					state = NORMAL;
-					idx++;
-					if (idx < len) out_tokens[idx] = CONTRACT;
-				}
-				idx++;
-
-			case state == IN_RAW_STRING:
-				out_tokens[idx] = STRING_LITERAL;
-				if (c == '`')
-				{
-					state = NORMAL;
-				}
-				idx++;
-
-			case (c == '/' && idx + 1 < len && line[idx + 1] == '/') || (c == '#' && idx + 1 < len && line[idx + 1] == '!'):
-				while (idx < len)
-				{
-					out_tokens[idx++] = COMMENT;
-				}
-
-			case c == '/' && idx + 1 < len && line[idx + 1] == '*':
-				out_tokens[idx++] = COMMENT;
-				if (idx < len) out_tokens[idx++] = COMMENT;
-				state = IN_BLOCK_COMMENT;
-
-			case c == '<' && idx + 1 < len && line[idx + 1] == '*' && !(idx > 0 && line[idx - 1] == '['):
-				out_tokens[idx++] = CONTRACT;
-				if (idx < len) out_tokens[idx++] = CONTRACT;
-				state = IN_CONTRACT_COMMENT;
-
-			case c == '\\' && idx + 1 < len && line[idx + 1] == '\\':
-				while (idx < len)
-				{
-					out_tokens[idx++] = STRING_LITERAL;
-				}
-
-			case c == '`':
-				out_tokens[idx++] = STRING_LITERAL;
-				state = IN_RAW_STRING;
-
-			case c == '"' || c == '\'':
-				char q = c;
-				out_tokens[idx++] = STRING_LITERAL;
-				while (idx < len)
-				{
-					char sc = line[idx];
-					out_tokens[idx++] = STRING_LITERAL;
-					if (sc == '\\' && idx < len)
-					{
-						out_tokens[idx++] = STRING_LITERAL;
-						continue;
-					}
-					if (sc == q) break;
-				}
-
-			case c.is_digit():
-				sz n_start = idx;
-				while (idx < len && (line[idx].is_alnum() || line[idx] == '.' || line[idx] == '_'))
-				{
-					idx++;
-				}
-				for (sz k = n_start; k < idx; k++)
-				{
-					out_tokens[k] = NUMBER;
-				}
-
-			case c.is_alpha() || c == '_' || c == '@' || c == '$' || (c & 0x80) != 0:
-				sz id_start = idx;
-				while (idx < len && (line[idx].is_alnum() || line[idx] == '_' || line[idx] == '$' || line[idx] == '@' || (line[idx] & 0x80) != 0))
-				{
-					idx++;
-				}
-				String word = line[id_start:idx - id_start];
-
-				sz p = idx;
-				while (p < len && (line[p] == ' ' || line[p] == '\t')) p++;
-				bool is_fn = (p < len && line[p] == '(');
-
-				TokenType t = match_word_token(word, is_fn);
-				for (sz k = id_start; k < idx; k++)
-				{
-					out_tokens[k] = t;
-				}
-
-			default:
-				switch (c)
-				{
-					case ';':
-					case ',':
-					case '.':
-					case '{':
-					case '}':
-					case '(':
-					case ')':
-					case '[':
-					case ']':
-						out_tokens[idx++] = DELIMITER;
-					default:
-						out_tokens[idx++] = OPERATOR;
-				}
-		}
-	}
-	return state;
 }

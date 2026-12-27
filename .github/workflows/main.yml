@@ -17,6 +17,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          submodules: true
 
       - name: Setup C3 Compiler
         uses: ManuLinares/setup-c3@main
@@ -29,10 +31,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             libx11-dev \
+            libxext-dev \
             libxrandr-dev \
-            libxinerama-dev \
-            libxi-dev \
-            libxcursor-dev \
+            libxkbcommon-dev \
             libgl1-mesa-dev
 
       - name: Create dist directory

@@ -1,169 +1,194 @@
 module c3ed::platform;
-import std, raylib6, c3ed::config;
+import std, c3ed::config;
+import std::gfx::x11 @public, std::gfx::wl @public, std::gfx::macos @public;
 
-<* Skips joystick probing and silences raylib logs *>
-$featdef FAST;
+alias Key = GfxKey;
+alias is_key_pressed = gfx::is_key_pressed;
+alias is_key_down = gfx::is_key_down;
+alias is_mouse_pressed = gfx::is_mouse_pressed;
+alias is_mouse_down = gfx::is_mouse_down;
 
-// --- Fast Window Initialization Stubs for Linux/POSIX ---
-// Bypasses GLFW's slow `/dev/input/event*` joystick probing on startup
-fn bool _glfwInitJoysticksLinux() @cname("_glfwInitJoysticksLinux") @export @feat(!WASM & FAST) => true;
-fn void _glfwTerminateJoysticksLinux() @cname("_glfwTerminateJoysticksLinux") @export @feat(!WASM & FAST) {}
-fn bool _glfwPlatformInitJoysticks() @cname("_glfwPlatformInitJoysticks") @export @feat(!WASM & FAST) => true;
-fn void _glfwPlatformTerminateJoysticks() @cname("_glfwPlatformTerminateJoysticks") @export @feat(!WASM & FAST) {}
-fn void _glfwDetectJoystickConnectionLinux() @cname("_glfwDetectJoystickConnectionLinux") @export @feat(!WASM & FAST) {}
+const int WINDOW_MARGIN_Y @private = 28;
+const int MAX_CLIPBOARD_SIZE @private = 15 * 1024 * 1024;
 
-enum MouseButton : int
+GfxWindow* window @private;
+Clock start_time @private;
+Clock frame_start @private;
+NanoDuration frame_time @private;
+
+bool[gfx::GFX_KEYS] repeated_keys @private;
+List{Char32} typed_chars @private;
+float wheel @private;
+String pasted_text @private;
+
+<* Opens a maximized window, sized to the monitor or `width` by `height` if there is none. *>
+fn void? init_window(int width, int height, String title)
 {
-	LEFT,
-	RIGHT,
-	MIDDLE
+	gfx::init(title, { .init_opengl })!;
+	defer catch gfx::finalize();
+
+	GfxGlHints* hints = gfx::get_global_opengl_hints();
+	hints.major = 3;
+	hints.minor = 3;
+	hints.depth = 0;
+
+	GfxSize size = { width, height };
+	if (try monitor = gfx::get_primary_monitor()) size = monitor.mode.size - { 0, WINDOW_MARGIN_Y };
+	window = gfx::create_window(title, 0, 0, ...size, { .open_gl, .maximize, .focus })!;
+	gfx::set_current_opengl_window(window);
+	init_canvas()!;
+
+	typed_chars.init(mem);
+	gfx::set_event_callback(KEY_PRESSED, &on_key_pressed);
+	gfx::set_event_callback(KEY_CHAR, &on_key_char);
+	gfx::set_event_callback(MOUSE_SCROLL, &on_mouse_scroll);
+	gfx::set_event_callback(CLIPBOARD_RECEIVED, &on_clipboard_received);
+	start_time = frame_start = clock::now();
 }
 
-constdef Key : int
+fn void close_window()
 {
-	NONE = 0,
-	A = 65, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, Q, R, S, T, U, V, W, X, Y, Z,
-	ZERO = 48, ONE, TWO, THREE, FOUR, FIVE, SIX, SEVEN, EIGHT, NINE,
-	F1 = 290, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12,
-	ESCAPE = 256,
-	ENTER = 257,
-	TAB = 258,
-	BACKSPACE = 259,
-	INSERT = 260,
-	DELETE = 261,
-	RIGHT = 262,
-	LEFT = 263,
-	DOWN = 264,
-	UP = 265,
-	PAGE_UP = 266,
-	PAGE_DOWN = 267,
-	HOME = 268,
-	END = 269,
-	LEFT_SHIFT = 340,
-	LEFT_CONTROL = 341,
-	LEFT_ALT = 342,
-	RIGHT_SHIFT = 344,
-	RIGHT_CONTROL = 345,
-	RIGHT_ALT = 346,
-	SPACE = 32,
-	MINUS = 45,
-	EQUAL = 61,
-	GRAVE = 96,
-	SLASH = 47,
-	BACKSLASH = 92,
-	KP_ADD = 334,
-	KP_SUBTRACT = 333,
-	KP_ENTER = 335
+	free_canvas();
+	typed_chars.free();
+	gfx::finalize();
 }
 
-fn RLColor to_rl_color(Color c) @inline => { c[0], c[1], c[2], c[3] };
-fn RLRectangle to_rl_rect(Rect r) @inline => { r.x, r.y, r.width, r.height };
-fn RLVector2 to_rl_vec2(Vec2 v) @inline => { v.x, v.y };
-
-fn void init_window(int width, int height, String title)
+<* True once per close request. *>
+fn bool should_close()
 {
-	$if $feat(FAST):
-		rl::set_trace_log_level(RLTraceLogLevel.NONE);
+	bool is_requested = window.should_close();
+	window.set_should_close(false);
+	return is_requested;
+}
+
+fn float get_frame_time() => (float)frame_time.to_sec();
+fn double get_time() => start_time.to_now().to_sec();
+fn GfxSize get_screen_size() => window.get_size();
+
+fn void end_frame()
+{
+	flush();
+	window.swap_opengl_buffers();
+}
+
+<*
+ Sleeps until input arrives or `seconds` pass, then handles all pending input.
+
+ @return "True if the mouse moved and nothing else happened"
+*>
+fn bool wait_events(double seconds)
+{
+	repeated_keys = {};
+	typed_chars.clear();
+	wheel = 0;
+	pasted_text = "";
+
+	GfxEvent? event = gfx::wait(max(time::from_float(seconds), time::MS));
+	int moves, events;
+	while (try received = event)
+	{
+		if (received.type == MOUSE_MOTION) moves++;
+		events++;
+		event = gfx::peep();
+	}
+	frame_time = frame_start.mark();
+	bool is_queue_full = events == gfx::MAX_EVENTS;
+	return events > 0 && moves == events && !is_queue_full;
+}
+
+fn void on_key_pressed(GfxEvent* event) @private
+{
+	if (event.key.repeat) repeated_keys[event.key.value] = true;
+	$if $feat(MACOS):
+		// std::gfx sends no KEY_CHAR on macOS.
+		if (event.key.mod.super || (event.key.mod.control && !event.key.mod.alt)) return;
+		ObjId chars = macos::ctx.app.send(ObjId, "currentEvent").send(ObjId, "characters");
+		StringIterator iterator = chars.send(ZString, "UTF8String").str_view().iterator();
+		while (try codepoint = iterator.next())
+		{
+			bool is_function_key = codepoint & 0xFF00 == 0xF700;
+			if (!is_function_key) push_char(codepoint);
+		}
 	$endif
+}
 
-	rl::set_config_flags(RLConfigFlag.WINDOW_RESIZABLE | RLConfigFlag.WINDOW_HIDDEN);
-	rl::init_window(width, height, title.zstr_tcopy());
-	rl::set_exit_key((RLKeyboardKey)0);
+fn void on_key_char(GfxEvent* event) @private
+{
+	if (!is_shortcut_char()) push_char(event.key_char.value);
+}
 
-	$if !env::WASM:
-		int monitor = rl::get_current_monitor();
-		int screen_w = rl::get_monitor_width(monitor);
-		int screen_h = rl::get_monitor_height(monitor);
+fn void push_char(Char32 codepoint) @private
+{
+	bool is_control = codepoint < 32 || (codepoint > 126 && codepoint < 160);
+	if (!is_control) typed_chars.push(codepoint);
+}
 
-		rl::set_window_size(screen_w, screen_h - 28);
-		rl::set_window_position(0, 0);
-		rl::set_target_fps(60);
-		rl::maximize_window();
+<* True while Ctrl or Alt is held, but not AltGr. *>
+fn bool is_shortcut_char() @private
+{
+	$if $feat(WIN32):
+		// Windows reports AltGr as Ctrl and Alt.
+		return is_ctrl_down() != is_alt_down();
+	$else
+		return is_ctrl_down() || is_key_down(ALT_L) || (is_key_down(ALT_R) && !is_right_alt_altgr());
 	$endif
-
-	rl::clear_window_state(RLConfigFlag.WINDOW_HIDDEN);
 }
 
-fn void close_window() => rl::close_window();
-fn bool should_close() => rl::window_should_close();
-fn float get_frame_time() => rl::get_frame_time();
-fn double get_time() => rl::get_time();
-fn int get_screen_width() => rl::get_screen_width();
-fn int get_screen_height() => rl::get_screen_height();
-
-fn void begin_frame() => rl::begin_drawing();
-fn void end_frame() => rl::end_drawing();
-fn void clear_background(Color color) => rl::clear_background(to_rl_color(color));
-
-fn void draw_rect(int x, int y, int w, int h, Color color)
+fn bool is_right_alt_altgr() @private @feat(!WIN32)
 {
-	rl::draw_rectangle(x, y, w, h, to_rl_color(color));
+	const uint ISO_LEVEL3_SHIFT = 0xFE03;
+	uint keycode = GfxKey.ALT_R.to_api();
+	$if $feat(WAYLAND_ENABLED):
+		if (wl::ctx.xkb_state)
+		{
+			uint* symbols;
+			return wl::xkb_state_key_get_syms(wl::ctx.xkb_state, keycode, &symbols) == 1 && symbols[0] == ISO_LEVEL3_SHIFT;
+		}
+	$endif
+	$if $feat(X11_ENABLED):
+		XkbStateRec state;
+		x11::xkbGetState(x11::ctx.display, x11::XKB_USE_CORE_KBD, &state);
+		return x11::xkbKeycodeToKeysym(x11::ctx.display, (KeyCode)keycode, state.group, 0) == ISO_LEVEL3_SHIFT;
+	$else
+		return false;
+	$endif
 }
 
-fn void draw_rect_lines(int x, int y, int w, int h, Color color)
+fn void on_mouse_scroll(GfxEvent* event) @private
 {
-	rl::draw_rectangle_lines(x, y, w, h, to_rl_color(color));
+	Vec2 delta = event.delta.vector;
+	float step = math::abs(delta.x) > math::abs(delta.y) ? delta.x : delta.y;
+	$if $feat(MACOS):
+		const float PRECISE_SCROLL_SCALE = 0.1f;
+		if (macos::ctx.app.send(ObjId, "currentEvent").send(bool, "hasPreciseScrollingDeltas")) step *= PRECISE_SCROLL_SCALE;
+	$endif
+	wheel += step;
 }
 
-fn void draw_line(int start_x, int start_y, int end_x, int end_y, Color color)
+fn GfxPoint get_mouse_pos() => window.get_mouse();
+fn float get_mouse_wheel() => wheel;
+fn bool is_key_pressed_or_repeat(Key key) => is_key_pressed(key) || repeated_keys[key];
+fn bool is_shift_down() => is_key_down(SHIFT_L) || is_key_down(SHIFT_R);
+fn bool is_ctrl_down() => is_key_down(CONTROL_L) || is_key_down(CONTROL_R);
+fn bool is_alt_down() => is_key_down(ALT_L) || is_key_down(ALT_R);
+fn bool is_enter_pressed() => is_key_pressed(ENTER) || is_key_pressed(PAD_RETURN);
+
+<* The next character typed in this frame, in the temp allocator. *>
+fn String? get_typed_char() => string::from_utf32(tmem, { typed_chars.pop_first()! });
+
+fn void on_clipboard_received(GfxEvent* event) @private
 {
-	rl::draw_line(start_x, start_y, end_x, end_y, to_rl_color(color));
+	pasted_text = event.clipboard.data.text;
 }
 
-fn void draw_triangle(Vec2 v1, Vec2 v2, Vec2 v3, Color color)
+<* Asks for the clipboard text, which arrives in a later frame through `get_pasted_text`. *>
+fn void request_paste() => (void)gfx::request_clipboard(TEXT);
+
+<* The text that arrived in this frame, valid until the next one. *>
+fn String? get_pasted_text() => pasted_text ?: NOT_FOUND~;
+
+fn void set_clipboard(String text)
 {
-	rl::draw_triangle(to_rl_vec2(v1), to_rl_vec2(v2), to_rl_vec2(v3), to_rl_color(color));
-}
-
-fn void begin_scissor(int x, int y, int w, int h)
-{
-	rl::begin_scissor_mode(x, y, w, h);
-}
-
-fn void end_scissor()
-{
-	rl::end_scissor_mode();
-}
-
-fn Vec2 get_mouse_pos()
-{
-	RLVector2 p = rl::get_mouse_position();
-	return { p.x, p.y };
-}
-
-fn float get_mouse_wheel() => rl::get_mouse_wheel_move();
-
-fn bool is_mouse_down(MouseButton button)
-{
-	return rl::is_mouse_button_down((RLMouseButton)(int)button);
-}
-
-fn bool is_mouse_pressed(MouseButton button)
-{
-	return rl::is_mouse_button_pressed((RLMouseButton)(int)button);
-}
-
-fn bool is_mouse_released(MouseButton button)
-{
-	return rl::is_mouse_button_released((RLMouseButton)(int)button);
-}
-
-fn bool is_key_pressed(Key key) => rl::is_key_pressed((RLKeyboardKey)key);
-fn bool is_key_down(Key key) => rl::is_key_down((RLKeyboardKey)key);
-fn bool is_key_repeat(Key key) => rl::is_key_pressed_repeat((RLKeyboardKey)key);
-fn int get_char_pressed() => rl::get_char_pressed();
-
-fn String? get_clipboard(Allocator allocator) => @pool()
-{
-	ZString clip = rl::get_clipboard_text();
-	if (clip == null) return NOT_FOUND~;
-	String s = clip.str_view();
-	if (s.len == 0) return NOT_FOUND~;
-	return s.copy(allocator);
-}
-
-fn void set_clipboard(String text) => @pool()
-{
-	if (text.len > 15 * 1024 * 1024) return;
-	rl::set_clipboard_text(text.zstr_tcopy());
+	if (text.len > MAX_CLIPBOARD_SIZE) return;
+	gfx::write_clipboard(&&{ text, TEXT });
 }

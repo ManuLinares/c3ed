@@ -1,5 +1,5 @@
 module c3ed;
-import std;
+import std, lsp, analyzer;
 
 alias BytePos = sz;
 
@@ -19,110 +19,120 @@ struct Cursor
 {
 	BytePos pos;
 	BytePos anchor;
+	<* The column that moving up and down aims for. *>
 	int target_col;
 }
 
 fn bool Cursor.has_selection(&self) @inline => self.pos != self.anchor;
-fn BytePos Cursor.sel_start(&self) @inline => math::min(self.pos, self.anchor);
-fn BytePos Cursor.sel_end(&self) @inline => math::max(self.pos, self.anchor);
+fn BytePos Cursor.sel_start(&self) @inline => min(self.pos, self.anchor);
+fn BytePos Cursor.sel_end(&self) @inline => max(self.pos, self.anchor);
 
-fn int compare_cursors(Cursor* a, Cursor* b)
+<* Goes to `pos` without selecting. *>
+fn void Cursor.move_to(&self, BytePos pos)
+{
+	self.pos = pos;
+	self.anchor = pos;
+}
+
+fn int compare_cursors(Cursor left, Cursor right)
 {
 	switch
 	{
-		case a.pos < b.pos: return -1;
-		case a.pos > b.pos: return 1;
-		case a.anchor < b.anchor: return -1;
-		case a.anchor > b.anchor: return 1;
-		default: return 0;
+		case left.pos < right.pos:       return -1;
+		case left.pos > right.pos:       return 1;
+		case left.anchor < right.anchor: return -1;
+		case left.anchor > right.anchor: return 1;
+		default:                         return 0;
 	}
 }
 
-fn bool is_word_char(char c) => c.is_alnum() || c == '_' || (c & 0x80) != 0;
-fn bool is_symbol_char(char c) => !is_word_char(c) && c != '\n' && c != '\r' && c != ' ' && c != '\t';
+fn bool is_word_char(char c) => c.is_alnum() || c == '_' || c >= 0x80;
+<*
+ The first word of `text` at or after `*pos`, which moves past it.
 
-fn BytePos get_prev_char_pos(PieceTable* pt, BytePos pos)
+ @param [&inout] pos
+*>
+fn String? next_word(String text, sz* pos)
+{
+	sz start = *pos;
+	while (start < text.len && !is_word_char(text[start])) start++;
+	if (start == text.len) return NOT_FOUND~;
+	sz end = start;
+	while (end < text.len && is_word_char(text[end])) end++;
+	*pos = end;
+	return text[start:end - start];
+}
+
+<* Where a cursor at `pos` goes. *>
+alias CursorMove = fn BytePos(PieceTable* table, BytePos pos);
+
+fn BytePos get_prev_char_pos(PieceTable* table, BytePos pos)
 {
 	if (pos == 0) return 0;
-	BytePos len = pt.len();
-	BytePos p   = math::min(pos, len) - 1;
-	while (p > 0 && (pt.char_at(p) & 0xC0) == 0x80) p--;
-	return p;
+	pos--;
+	while (pos > 0 && conv::is_cont(table.char_at(pos))) pos--;
+	return pos;
 }
 
-fn BytePos get_next_char_pos(PieceTable* pt, BytePos pos)
+fn BytePos get_next_char_pos(PieceTable* table, BytePos pos)
 {
-	BytePos len = pt.len();
-	if (pos >= len) return len;
-	BytePos p = pos + 1;
-	while (p < len && (pt.char_at(p) & 0xC0) == 0x80) p++;
-	return p;
+	if (pos >= table.len()) return table.len();
+	pos++;
+	while (conv::is_cont(table.char_at(pos))) pos++;
+	return pos;
 }
 
-fn BytePos get_prev_word_pos(PieceTable* pt, BytePos pos)
+<* Where the word around or before `pos` starts, or `pos` if there is none. *>
+fn BytePos get_word_start(PieceTable* table, BytePos pos)
 {
-	if (pos == 0) return 0;
-	BytePos len = pt.len();
-	BytePos p   = math::min(pos, len);
-	while (p > 0 && p < len && (pt.char_at(p) & 0xC0) == 0x80) p--;
-	while (p > 0 && !is_word_char(pt.char_at(p - 1))) p = get_prev_char_pos(pt, p);
-	while (p > 0 && is_word_char(pt.char_at(p - 1))) p = get_prev_char_pos(pt, p);
-	return p;
+	while (pos > 0 && is_word_char(table.char_at(pos - 1))) pos--;
+	return pos;
 }
 
-fn BytePos get_next_word_pos(PieceTable* pt, BytePos pos)
+fn BytePos get_prev_word_pos(PieceTable* table, BytePos pos)
 {
-	BytePos len = pt.len();
-	if (pos >= len) return len;
-	BytePos p = pos;
-	while (p < len && (pt.char_at(p) & 0xC0) == 0x80) p++;
-	while (p < len && !is_word_char(pt.char_at(p))) p = get_next_char_pos(pt, p);
-	while (p < len && is_word_char(pt.char_at(p))) p = get_next_char_pos(pt, p);
-	return p;
+	while (pos > 0 && !is_word_char(table.char_at(pos - 1))) pos--;
+	return get_word_start(table, pos);
 }
 
-fn TextRange get_word_bounds(PieceTable* pt, BytePos pos)
+fn BytePos get_next_word_pos(PieceTable* table, BytePos pos)
 {
-	BytePos len = pt.len();
-	if (len == 0) return { 0, 0 };
+	while (pos < table.len() && !is_word_char(table.char_at(pos))) pos++;
+	while (is_word_char(table.char_at(pos))) pos++;
+	return pos;
+}
 
-	BytePos p = math::min(pos, len);
-	while (p > 0 && p < len && (pt.char_at(p) & 0xC0) == 0x80) p--;
+enum CharKind
+{
+	SPACE,
+	SYMBOL,
+	WORD
+}
 
-	if (p == len || (p < len && !is_word_char(pt.char_at(p))))
-	{
-		if (pos > 0)
-		{
-			BytePos prev_p = get_prev_char_pos(pt, pos);
-			if (is_word_char(pt.char_at(prev_p)))
-			{
-				p = prev_p;
-			}
-		}
-	}
+fn CharKind get_char_kind(char c)
+{
+	if (is_word_char(c)) return WORD;
+	return c.is_space() ? SPACE : SYMBOL;
+}
 
-	if (p >= len) p = len - 1;
-	while (p > 0 && (pt.char_at(p) & 0xC0) == 0x80) p--;
-	char c = pt.char_at(p);
+<*
+ The word or the run of symbols at `pos`, or the word that ends there. Empty at white space.
 
-	switch
-	{
-		case is_word_char(c):
-			BytePos start = p;
-			while (start > 0 && is_word_char(pt.char_at(start - 1))) start = get_prev_char_pos(pt, start);
-			BytePos end = p;
-			while (end < len && is_word_char(pt.char_at(end))) end = get_next_char_pos(pt, end);
-			return { start, end };
-		case c == '\n' || c == '\r' || c == ' ' || c == '\t':
-			return { p, p };
-		default:
-			BytePos start = p;
-			while (start > 0 && is_symbol_char(pt.char_at(start - 1))) start = get_prev_char_pos(pt, start);
-			BytePos end = p;
-			while (end < len && is_symbol_char(pt.char_at(end))) end = get_next_char_pos(pt, end);
-			if (start == end) end = get_next_char_pos(pt, start);
-			return { start, end };
-	}
+ @param [&in] table
+*>
+fn TextRange get_word_bounds(PieceTable* table, BytePos pos)
+{
+	bool is_at_end = pos == table.len();
+	bool is_after_word = pos > 0 && !is_word_char(table.char_at(pos)) && is_word_char(table.char_at(pos - 1));
+	if (is_after_word || (is_at_end && pos > 0)) pos--;
+	CharKind kind = get_char_kind(table.char_at(pos));
+	if (pos == table.len() || kind == SPACE) return { pos, pos };
+
+	BytePos start = pos;
+	while (start > 0 && get_char_kind(table.char_at(start - 1)) == kind) start--;
+	BytePos end = pos + 1;
+	while (end < table.len() && get_char_kind(table.char_at(end)) == kind) end++;
+	return { start, end };
 }
 
 struct Document
@@ -133,1320 +143,973 @@ struct Document
 	Time last_disk_mtime;
 
 	PieceTable table;
+	<* Never empty. *>
 	List{BytePos} line_starts;
-	List{LineState} line_states;
+	<* In text order. *>
+	List{LongToken} long_tokens;
+	<* Never empty. *>
 	List{Cursor} cursors;
+	GitDiffStore git;
+
+	<* The name the language server knows it by, or empty. *>
+	String uri;
+	int version;
+	List{PendingEdit} pending_edits;
+	bool needs_full_sync;
+	<* The request to format it and the version it was for. *>
+	int format_id;
+	int format_version;
 }
 
-fn void Document.init(
-	&self,
-	Allocator allocator,
-	String filepath = "untitled.c3",
-	bool file_specified = false,
-	char[] content = { },
-	bool is_mmap = false,
-	FileMmap mmap_handle = { },
-	bool owns_buffer = true
-)
+<* Takes ownership of `content`, which must come from `mem`. *>
+fn void Document.init(&self, String filepath, bool file_specified = false, char[] content = {})
 {
-	self.filepath = filepath.copy(allocator);
-	self.is_file_specified = file_specified;
-	self.is_modified = false;
-	self.last_disk_mtime = (Time)0;
-
-	self.table.init(allocator, content, is_mmap, mmap_handle, owns_buffer);
-	self.line_starts.init(allocator, 32);
-	self.line_states.init(allocator, 32);
-	self.cursors.init(allocator, 8);
-	self.cursors.push({ 0, 0, 0 });
+	*self = { .filepath = filepath.copy(mem), .is_file_specified = file_specified };
+	self.table.init(mem, content);
+	self.line_starts.init(mem, 32);
+	self.long_tokens.init(mem);
+	self.cursors.init(mem, 8);
+	self.cursors.push({});
+	self.git.init();
+	self.pending_edits.init(mem, 0);
+	self.rebuild_line_index();
 }
 
-fn void Document.free(&self, Allocator allocator)
+<* Replaces the text with the content of the file. If it cannot be read, the text stays. *>
+fn void? Document.reload(&self)
+{
+	char[] content = file::load(mem, self.filepath)!;
+	self.table.free();
+	self.table.init(mem, content);
+	self.rebuild_line_index();
+	self.is_modified = false;
+	self.git.update(self.filepath);
+}
+
+fn void Document.free(&self)
 {
 	self.table.free();
 	self.line_starts.free();
-	self.line_states.free();
+	self.long_tokens.free();
 	self.cursors.free();
-	if (self.filepath.len > 0)
+	self.git.hunks.free();
+	self.forget_server();
+	self.pending_edits.free();
+	self.filepath.free(mem);
+	*self = {};
+}
+
+fn Cursor* Document.primary_cursor(&self) => &self.cursors[0];
+
+<* Moves the primary cursor. *>
+fn void Document.select(&self, BytePos anchor, BytePos pos)
+{
+	*self.primary_cursor() = { .pos = pos, .anchor = anchor, .target_col = self.get_col(pos) };
+}
+
+<* Leaves only the primary cursor. *>
+fn void Document.drop_other_cursors(&self) => self.cursors.resize(1);
+
+<* Leaves a single cursor at `pos`. *>
+fn void Document.set_cursor(&self, BytePos pos)
+{
+	self.drop_other_cursors();
+	self.select(pos, pos);
+}
+
+fn bool Document.has_selection(&self)
+{
+	foreach (&cur : self.cursors)
 	{
-		alloc::free(allocator, self.filepath.ptr);
-		self.filepath = "";
+		if (cur.has_selection()) return true;
 	}
-	*self = { };
+	return false;
 }
 
-fn Cursor* Document.primary_cursor(&self)
+<* If a selection touches the text from `start` to `end`. *>
+fn bool Document.is_selected(&self, BytePos start, BytePos end)
 {
-	if (self.cursors.len() == 0)
+	foreach (&cur : self.cursors)
 	{
-		self.cursors.push({ 0, 0, 0 });
+		if (cur.has_selection() && start < cur.sel_end() && end > cur.sel_start()) return true;
 	}
-	return &self.cursors[0];
+	return false;
 }
 
-fn int Document.get_total_lines(&self)
+<* Copies the selections to the clipboard, one per line. *>
+fn void Document.copy_selection(&self)
 {
-	if (self.line_starts.len() == 0) return 1;
-	return (int)self.line_starts.len();
-}
-
-fn BytePos Document.get_line_start_of_line(&self, int target_line)
-{
-	if (target_line <= 0 || self.line_starts.len() == 0) return 0;
-	if (target_line >= (int)self.line_starts.len()) return self.table.len();
-	return self.line_starts[(sz)target_line];
-}
-
-fn BytePos Document.get_line_start(&self, BytePos pos)
-{
-	int line = self.get_line(pos);
-	return self.get_line_start_of_line(line);
-}
-
-fn BytePos Document.get_line_end(&self, BytePos pos)
-{
-	int line = self.get_line(pos);
-	if (line + 1 < (int)self.line_starts.len())
+	DString text;
+	text.tinit();
+	foreach (&cur : self.cursors)
 	{
-		return self.line_starts[(sz)(line + 1)] - 1;
+		if (!cur.has_selection()) continue;
+		if (text.len()) text.append_char('\n');
+		text.append(self.table.get_slice(cur.sel_start(), cur.sel_end()));
 	}
-	return self.table.len();
+	if (text.len()) platform::set_clipboard(text.str_view());
+}
+
+fn int Document.get_total_lines(&self) => (int)self.line_starts.len();
+
+fn BytePos Document.get_line_start_of_line(&self, int line)
+{
+	if (line <= 0) return 0;
+	return line < self.get_total_lines() ? self.line_starts[line] : self.table.len();
+}
+
+<* Where the line break of `line` is, or the end of the text. *>
+fn BytePos Document.get_line_end_of_line(&self, int line)
+{
+	int next = line + 1;
+	return next < self.get_total_lines() ? self.line_starts[next] - 1 : self.table.len();
+}
+
+fn BytePos Document.get_line_start(&self, BytePos pos) => self.line_starts[self.get_line(pos)];
+fn BytePos Document.get_line_end(&self, BytePos pos) => self.get_line_end_of_line(self.get_line(pos));
+
+fn String Document.get_line_text(&self, int line)
+{
+	return self.table.get_slice(self.get_line_start_of_line(line), self.get_line_end_of_line(line));
 }
 
 fn int Document.get_line(&self, BytePos pos)
 {
-	sz len = self.line_starts.len();
-	if (len <= 1 || pos == 0) return 0;
-	BytePos total_len = self.table.len();
-	if (pos > total_len) pos = total_len;
-
-	sz low  = 0;
-	sz high = len - 1;
-	sz ans  = 0;
-	while (low <= high)
+	sz low = 0;
+	sz high = self.line_starts.len() - 1;
+	while (low < high)
 	{
-		sz mid = low + (high - low) / 2;
-		if (self.line_starts[mid] <= pos)
+		sz middle = (low + high + 1) / 2;
+		if (self.line_starts[middle] <= pos)
 		{
-			ans = mid;
-			low = mid + 1;
+			low = middle;
 		}
 		else
 		{
-			if (mid == 0) break;
-			high = mid - 1;
+			high = middle - 1;
 		}
 	}
-	return (int)ans;
+	return (int)low;
 }
 
-fn int Document.advance_col(&self, int col, char c) @inline
+<* The column after a character that starts with `first` at `col`. *>
+fn int get_next_col(int col, char first) @inline
 {
-	if (c == '\t')
+	switch
 	{
-		return col + (config::settings.tab_size - (col % config::settings.tab_size));
+		case first == '\t':
+			return col + config::settings.tab_size - col % config::settings.tab_size;
+		case first == '\r':
+		case conv::is_cont(first):
+			return col;
+		default:
+			return col + 1;
 	}
-	return col + 1;
 }
 
 fn int Document.get_col(&self, BytePos pos)
 {
-	BytePos total_len = self.table.len();
-	if (pos > total_len) pos = total_len;
-
-	BytePos line_start = self.get_line_start(pos);
-	if (line_start > total_len) line_start = total_len;
-	if (pos <= line_start) return 0;
-
-	String line_slice = self.table.get_slice(line_start, pos, tmem);
-	int col           = 0;
-	sz p              = 0;
-
-	while (p < line_slice.len)
-	{
-		char c = line_slice[p];
-		switch (c)
-		{
-			case '\n':
-				col = 0;
-				p++;
-			case '\r':
-				p++;
-			default:
-				col = self.advance_col(col, c);
-				sz char_len = 1;
-				while (p + char_len < line_slice.len && (line_slice[p + char_len] & 0xC0) == 0x80) char_len++;
-				p += char_len;
-		}
-	}
+	int col = 0;
+	foreach (c : self.table.get_slice(self.get_line_start(pos), pos)) col = get_next_col(col, c);
 	return col;
 }
 
 fn LineCol Document.get_line_col(&self, BytePos pos) => { .line = self.get_line(pos), .col = self.get_col(pos) };
 
-fn BytePos Document.get_pos_from_line_col(&self, int target_line, int target_col)
+fn BytePos Document.get_pos_from_line_col(&self, int line, int target_col)
 {
-	BytePos line_start = self.get_line_start_of_line(target_line);
-	BytePos line_end   = self.get_line_end(line_start);
-	if (target_col <= 0 || line_start >= line_end) return line_start;
-
-	String line_slice = self.table.get_slice(line_start, line_end, tmem);
-	int col           = 0;
-	sz p              = 0;
-
-	while (p < line_slice.len && col < target_col)
+	line = max(line, 0);
+	String text = self.get_line_text(line);
+	int col = 0;
+	sz offset = 0;
+	while (offset < text.len && (col < target_col || conv::is_cont(text[offset])))
 	{
-		char c = line_slice[p];
-		switch (c)
-		{
-			case '\r':
-				p++;
-			default:
-				col = self.advance_col(col, c);
-				sz char_len = 1;
-				while (p + char_len < line_slice.len && (line_slice[p + char_len] & 0xC0) == 0x80) char_len++;
-				p += char_len;
-		}
+		col = get_next_col(col, text[offset]);
+		offset++;
 	}
-	return line_start + (BytePos)p;
+	return self.get_line_start_of_line(line) + offset;
 }
 
-fn void Document.normalize_cursors(&self)
-{
-	if (self.cursors.len() == 0)
-	{
-		self.cursors.push({ 0, 0, 0 });
-	}
+<*
+ Sorts the cursors and merges the ones that touch.
 
-	BytePos doc_len = self.table.len();
+ @param keeps_columns : "Set after moving up or down, which aims for the same column again"
+*>
+fn void Document.normalize_cursors(&self, bool keeps_columns = false)
+{
 	foreach (&cur : self.cursors)
 	{
-		cur.pos = math::min(cur.pos, doc_len);
-		cur.anchor = math::min(cur.anchor, doc_len);
-		cur.target_col = self.get_col(cur.pos);
+		cur.pos = min(cur.pos, self.table.len());
+		cur.anchor = min(cur.anchor, self.table.len());
 	}
+	sort::quicksort(&self.cursors, &compare_cursors);
 
-	if (self.cursors.len() <= 1) return;
-
-	sort::quicksort(&self.cursors, fn int (Cursor a, Cursor b) => compare_cursors(&a, &b));
-
-	sz i = 0;
-	while (i + 1 < self.cursors.len())
+	for (sz next = 1; next < self.cursors.len();)
 	{
-		Cursor cur  = self.cursors[i];
-		Cursor next = self.cursors[i + 1];
-
-		bool cur_has_sel  = cur.has_selection();
-		bool next_has_sel = next.has_selection();
-
-		if (!cur_has_sel && !next_has_sel)
+		Cursor* cur = &self.cursors[next - 1];
+		Cursor* other = &self.cursors[next];
+		if (other.sel_start() > cur.sel_end())
 		{
-			if (cur.pos == next.pos)
-			{
-				self.cursors.remove_at(i + 1);
-				continue;
-			}
+			next++;
+			continue;
 		}
-		else
-		{
-			BytePos cur_s  = cur.sel_start();
-			BytePos cur_e  = cur.sel_end();
-			BytePos next_s = next.sel_start();
-			BytePos next_e = next.sel_end();
+		BytePos end = max(cur.sel_end(), other.sel_end());
+		cur.anchor = min(cur.sel_start(), other.sel_start());
+		cur.pos = end;
+		self.cursors.remove_at(next);
+	}
+	if (keeps_columns) return;
+	foreach (&cur : self.cursors) cur.target_col = self.get_col(cur.pos);
+}
 
-			if (next_s <= cur_e)
-			{
-				BytePos merged_s = math::min(cur_s, next_s);
-				BytePos merged_e = math::max(cur_e, next_e);
-				self.cursors[i].anchor = merged_s;
-				self.cursors[i].pos = merged_e;
-				self.cursors[i].target_col = self.get_col(merged_e);
-				self.cursors.remove_at(i + 1);
-				continue;
-			}
-		}
-		i++;
+<* Adds where the lines after each line break of `text` start. `text` is at `start` in the document. *>
+fn void add_line_starts(List{BytePos}* line_starts, String text, BytePos start) @local
+{
+	foreach (i, c : text)
+	{
+		if (c == '\n') line_starts.push(start + i + 1);
 	}
 }
 
+<* Scans the whole text again, after a change that did not go through `edit`. *>
 fn void Document.rebuild_line_index(&self) => @pool()
 {
-	if (self.line_starts.entries == null) self.line_starts.init(mem);
+	self.needs_full_sync = true;
 	self.line_starts.clear();
 	self.line_starts.push(0);
-
-	if (self.line_states.entries == null) self.line_states.init(mem);
-	self.line_states.clear();
-
-	BytePos piece_start_pos = 0;
-	LineState current_state = LineState.NORMAL;
-
-	foreach (&p : self.table.pieces)
-	{
-		char[] slice = (p.source == ORIGINAL) ? self.table.original_buffer[p.offset:p.length]
-			: self.table.add_buffer[p.offset:p.length];
-
-		sz line_start_idx = 0;
-		for (sz i = 0; i < p.length; i++)
-		{
-			char c = slice[i];
-			if (c == '\n')
-			{
-				String line_str = (String)slice[line_start_idx:i - line_start_idx];
-				current_state = syntax::lex_state_only(line_str, current_state);
-				self.line_states.push(current_state);
-
-				self.line_starts.push(piece_start_pos + (BytePos)i + 1);
-				line_start_idx = i + 1;
-			}
-		}
-
-		if (line_start_idx < p.length)
-		{
-			String line_str = (String)slice[line_start_idx:p.length - line_start_idx];
-			current_state = syntax::lex_state_only(line_str, current_state);
-		}
-		piece_start_pos += p.length;
-	}
-
-	self.line_states.push(current_state);
+	String text = self.table.get_text();
+	add_line_starts(&self.line_starts, text, 0);
+	self.long_tokens.clear();
+	self.update_long_tokens(0, 0, text.len);
 	self.normalize_cursors();
 }
 
-fn void Document.update_line_index_on_edit(
-	&self,
-	BytePos edit_start,
-	BytePos deleted_len,
-	BytePos inserted_len
-) => @pool()
+<*
+ Lexes again from the line of an edit to where the tokens are the old ones.
+
+ @param edit_start : "The first changed byte"
+ @param removed : "How many bytes were removed there"
+ @param inserted : "How many bytes are there instead"
+*>
+fn void Document.update_long_tokens(&self, BytePos edit_start, sz removed, sz inserted)
 {
-	BytePos total_len = self.table.len();
-	if (edit_start > total_len) edit_start = total_len;
+	BytePos start = self.get_line_start(edit_start);
+	sz first = 0;
+	while (first < self.long_tokens.len() && self.long_tokens[first].end < start) first++;
+	if (first < self.long_tokens.len()) start = min(start, self.long_tokens[first].start);
 
-	int start_line   = self.get_line(edit_start);
-	BytePos old_end  = edit_start + deleted_len;
-
-	sz start_remove_idx = (sz)(start_line + 1);
-	sz end_remove_idx   = start_remove_idx;
-
-	while (end_remove_idx < self.line_starts.len() && self.line_starts[end_remove_idx] <= old_end)
+	BytePos edit_end = edit_start + inserted;
+	sz moved_by = inserted - removed;
+	sz kept = first;
+	List{LongToken} found;
+	found.tinit();
+	for (sz window = edit_end - start + 4096; !self.scan_long_tokens(start, window, edit_end, moved_by, &kept, &found); window *= 4)
 	{
-		end_remove_idx++;
+		found.clear();
+		kept = first;
 	}
 
-	sz remove_count = end_remove_idx - start_remove_idx;
-	if (remove_count > 0)
+	list_splice(&self.long_tokens, first, kept - first, found.array_view());
+	if (!moved_by) return;
+	foreach (&token : self.long_tokens.array_view()[first + found.len()..])
 	{
-		sz remaining_starts = self.line_starts.len() - end_remove_idx;
-		if (remaining_starts > 0)
-		{
-			mem::move(
-				&self.line_starts.entries[start_remove_idx],
-				&self.line_starts.entries[end_remove_idx],
-				remaining_starts * BytePos::size
-			);
-		}
-		self.line_starts.size -= remove_count;
-
-		if (start_remove_idx < self.line_states.len())
-		{
-			sz states_end       = math::min(end_remove_idx, self.line_states.len());
-			sz states_remove    = states_end - start_remove_idx;
-			sz remaining_states = self.line_states.len() - states_end;
-			if (remaining_states > 0)
-			{
-				mem::move(
-					&self.line_states.entries[start_remove_idx],
-					&self.line_states.entries[states_end],
-					remaining_states * LineState::size
-				);
-			}
-			self.line_states.size -= states_remove;
-		}
-	}
-
-	BytePos insert_scan_end = edit_start + inserted_len;
-	List{BytePos} new_line_starts;
-	new_line_starts.tinit(16);
-
-	for (BytePos p = edit_start; p < insert_scan_end; p++)
-	{
-		if (self.table.char_at(p) == '\n')
-		{
-			new_line_starts.push(p + 1);
-		}
-	}
-
-	sz inserted_lines_count = new_line_starts.len();
-	if (inserted_lines_count > 0)
-	{
-		sz insert_pos = (sz)(start_line + 1);
-		sz old_total  = self.line_starts.len();
-
-		self.line_starts.reserve(inserted_lines_count);
-		self.line_starts.size += inserted_lines_count;
-
-		sz to_shift = old_total - insert_pos;
-		if (to_shift > 0)
-		{
-			mem::move(
-				&self.line_starts.entries[insert_pos + inserted_lines_count],
-				&self.line_starts.entries[insert_pos],
-				to_shift * BytePos::size
-			);
-		}
-
-		mem::copy(&self.line_starts.entries[insert_pos], new_line_starts.entries, inserted_lines_count * BytePos::size);
-
-		self.line_states.reserve(inserted_lines_count);
-		sz old_states_total = self.line_states.len();
-		sz state_insert_pos = math::min(insert_pos - 1, old_states_total);
-		self.line_states.size += inserted_lines_count;
-
-		sz states_to_shift = old_states_total - state_insert_pos;
-		if (states_to_shift > 0)
-		{
-			mem::move(
-				&self.line_states.entries[state_insert_pos + inserted_lines_count],
-				&self.line_states.entries[state_insert_pos],
-				states_to_shift * LineState::size
-			);
-		}
-		for (sz k = 0; k < inserted_lines_count; k++)
-		{
-			self.line_states.entries[state_insert_pos + k] = LineState.NORMAL;
-		}
-	}
-
-	if (deleted_len != inserted_len)
-	{
-		sz subsequent_idx = (sz)(start_line + 1 + (int)inserted_lines_count);
-		sz total_starts   = self.line_starts.len();
-		if (inserted_len >= deleted_len)
-		{
-			BytePos diff = inserted_len - deleted_len;
-			for (sz i = subsequent_idx; i < total_starts; i++)
-			{
-				self.line_starts.entries[i] += diff;
-			}
-		}
-		else
-		{
-			BytePos diff = deleted_len - inserted_len;
-			for (sz i = subsequent_idx; i < total_starts; i++)
-			{
-				self.line_starts.entries[i] -= diff;
-			}
-		}
-	}
-
-	int total_lines = (int)self.line_starts.len();
-	while (self.line_states.len() < (sz)total_lines)
-	{
-		self.line_states.push(LineState.NORMAL);
-	}
-
-	int cur_line = start_line;
-	while (cur_line < total_lines)
-	{
-		BytePos l_start = self.get_line_start_of_line(cur_line);
-		BytePos l_end   = self.get_line_end(l_start);
-		String line_str = self.table.get_slice(l_start, l_end, tmem);
-
-		LineState prev_state = (cur_line == 0) ? LineState.NORMAL : self.line_states[(sz)(cur_line - 1)];
-		LineState new_state  = syntax::lex_state_only(line_str, prev_state);
-
-		LineState old_state = self.line_states[(sz)cur_line];
-		self.line_states[(sz)cur_line] = new_state;
-
-		if (new_state == old_state && cur_line >= start_line + (int)inserted_lines_count)
-		{
-			break;
-		}
-		cur_line++;
+		token.start += moved_by;
+		token.end += moved_by;
 	}
 }
 
-fn void Document.apply_cursor_edit(
-	&self,
-	Cursor* cur,
-	BytePos start,
-	BytePos end,
-	char[] replacement,
-	sz* delta
-)
+<*
+ @param kept : "Set to the first old token that stays"
+ @return "False if `window` bytes were not enough"
+*>
+fn bool Document.scan_long_tokens(&self, BytePos start, sz window, BytePos edit_end, sz moved_by, sz* kept, List{LongToken}* found)
 {
-	BytePos del_len = end - start;
-	BytePos ins_len = replacement.len;
-
-	if (del_len > 0)
+	String text = self.table.get_slice(start, start + window);
+	bool is_whole = start + text.len >= self.table.len();
+	CodeScanner scanner;
+	scanner.init(text);
+	int previous_line = 0;
+	while (true)
 	{
-		self.table.replace_range(start, end, replacement);
-	}
-	else if (ins_len > 0)
-	{
-		self.table.insert_bytes(start, replacement);
-	}
-
-	self.update_line_index_on_edit(start, del_len, ins_len);
-
-	cur.pos        = start + ins_len;
-	cur.anchor     = cur.pos;
-	cur.target_col = self.get_col(cur.pos);
-	*delta         = ins_len - del_len;
-}
-
-macro void Document.@mutate_cursors(&self; @body(Cursor* cur, sz* delta))
-{
-	self.table.begin_transaction(&self.cursors);
-	sort::quicksort(&self.cursors, fn int (Cursor a, Cursor b) => compare_cursors(&a, &b));
-
-	for (sz k = self.cursors.len(); k > 0; k--)
-	{
-		sz i = k - 1;
-		Cursor* cur = &self.cursors[i];
-		sz delta = 0;
-		@body(cur, &delta);
-
-		if (delta != 0)
+		Token token = scanner.next();
+		if (scanner.is_at_end() && !is_whole) return false;
+		if (token.kind == EOF)
 		{
-			for (sz j = i + 1; j < self.cursors.len(); j++)
+			*kept = self.long_tokens.len();
+			return true;
+		}
+		sz offset = token.text - text.ptr;
+		if (token.start.line > previous_line)
+		{
+			sz line_start = offset;
+			while (text[line_start - 1] != '\n') line_start--;
+			if (start + line_start > edit_end)
 			{
-				self.cursors[j].pos += delta;
-				self.cursors[j].anchor += delta;
+				// The old tokens stay if none of them was open at the start of this line.
+				BytePos old_start = start + line_start - moved_by;
+				while (*kept < self.long_tokens.len() && self.long_tokens[*kept].end < old_start) (*kept)++;
+				if (*kept == self.long_tokens.len() || self.long_tokens[*kept].start >= old_start) return true;
 			}
 		}
-	}
-	self.normalize_cursors();
-	self.table.end_transaction(&self.cursors);
-	self.is_modified = true;
-}
-
-macro void Document.@mutate_selected_lines(&self; @body(int line_idx, BytePos l_start, BytePos l_end))
-{
-	List{int} lines = self.get_selected_or_cursor_lines();
-	if (lines.len() == 0) return;
-
-	self.table.begin_transaction(&self.cursors);
-
-	for (sz k = lines.len(); k > 0; k--)
-	{
-		int l = lines[k - 1];
-		BytePos l_start = self.get_line_start_of_line(l);
-		BytePos l_end   = self.get_line_end(l_start);
-		@body(l, l_start, l_end);
-	}
-
-	foreach (&cur : self.cursors) cur.target_col = self.get_col(cur.pos);
-	self.normalize_cursors();
-	self.table.end_transaction(&self.cursors);
-	self.is_modified = true;
-}
-
-fn void Document.shift_cursors_after_edit(&self, BytePos edit_pos, BytePos del_len, BytePos ins_len)
-{
-	if (del_len > 0)
-	{
-		BytePos del_end = edit_pos + del_len;
-		foreach (&cur : self.cursors)
-		{
-			if (cur.pos >= del_end)
-			{
-				cur.pos -= del_len;
-			}
-			else if (cur.pos >= edit_pos)
-			{
-				cur.pos = edit_pos;
-			}
-
-			if (cur.anchor >= del_end)
-			{
-				cur.anchor -= del_len;
-			}
-			else if (cur.anchor >= edit_pos)
-			{
-				cur.anchor = edit_pos;
-			}
-		}
-	}
-	if (ins_len > 0)
-	{
-		foreach (&cur : self.cursors)
-		{
-			if (cur.pos >= edit_pos) cur.pos += ins_len;
-			if (cur.anchor >= edit_pos) cur.anchor += ins_len;
-		}
+		previous_line = scanner.lexer.location.line;
+		if (previous_line > token.start.line) found.push({ start + offset, start + offset + token.len });
 	}
 }
 
-fn List{int} Document.get_selected_or_cursor_lines(&self)
+<* Sets the type of every byte from the start of a line at `start`. *>
+fn void Document.get_token_types(&self, BytePos start, TokenType[] types)
 {
-	List{int} lines;
-	lines.tinit(self.cursors.len() * 4);
+	BytePos end = start + types.len;
+	foreach (&token : self.long_tokens)
+	{
+		if (token.end <= start) continue;
+		if (token.start >= start) break;
+		sz len = min(token.end, end) - start;
+		types[:len] = syntax::get_long_type(self.table.char_at(token.start));
+		types = types[len..];
+		start += len;
+		break;
+	}
+	syntax::get_types(self.table.get_slice(start, end), types);
+}
 
+<* Follows a change that replaced `removed` bytes at `start` with `text`. *>
+fn void Document.update_line_index(&self, BytePos start, sz removed, String text) => @pool()
+{
+	sz line = self.get_line(start);
+	sz first = line + 1;
+	sz last = first;
+	while (last < self.line_starts.len() && self.line_starts[last] <= start + removed) last++;
+
+	List{BytePos} added;
+	added.tinit();
+	add_line_starts(&added, text, start);
+	list_splice(&self.line_starts, first, last - first, added.array_view());
+	foreach (&line_start : self.line_starts.array_view()[first + added.len()..]) *line_start += text.len - removed;
+	self.update_long_tokens(start, removed, text.len);
+}
+
+<* `text` instead of what is from `start` to `end`. *>
+struct Replacement
+{
+	BytePos start;
+	BytePos end;
+	String text;
+}
+
+<* Where `pos` is after the replacement. *>
+fn BytePos Replacement.move_pos(&self, BytePos pos)
+{
+	if (pos < self.start) return pos;
+	return max(pos - (self.end - self.start), self.start) + self.text.len;
+}
+
+<* Makes the replacements, which are in text order, as one edit and moves the cursors with them. *>
+fn void Document.replace_texts(&self, Replacement[] changes)
+{
+	if (!changes) return;
+	BytePos start = changes[0].start;
+	String old_text = self.table.get_slice(start, changes[^1].end);
+	DString text;
+	text.tinit(old_text.len);
+	BytePos done = start;
+	foreach (&change : changes)
+	{
+		text.append(old_text[done - start..change.start - start - 1]);
+		text.append(change.text);
+		done = change.end;
+	}
+	self.edit(start, done, text.str_view());
 	foreach (&cur : self.cursors)
 	{
-		int s_line = self.get_line(cur.sel_start());
-		int e_line = self.get_line(cur.sel_end());
-		if (cur.has_selection() && e_line > s_line && cur.sel_end() == self.get_line_start_of_line(e_line))
+		foreach_r (&change : changes)
 		{
-			e_line--;
-		}
-		for (int l = s_line; l <= e_line; l++)
-		{
-			if (!lines.contains(l)) lines.push(l);
+			cur.pos = change.move_pos(cur.pos);
+			cur.anchor = change.move_pos(cur.anchor);
 		}
 	}
+}
 
-	sort::quicksort(&lines, fn int (int a, int b) => (a < b) ? -1 : ((a > b) ? 1 : 0));
+<* Replaces the text from `start` to `end`. Undo, the line index and the language server follow. *>
+fn void Document.edit(&self, BytePos start, BytePos end, String text)
+{
+	if (start == end && !text) return;
+	if (self.uri && !self.needs_full_sync)
+	{
+		LspRange range = { self.get_lsp_position(start), self.get_lsp_position(end) };
+		self.pending_edits.push({ .range = range, .text = text.copy(mem) });
+	}
+	self.table.replace_range(start, end, text);
+	self.update_line_index(start, end - start, text);
+}
+
+<* Makes the edits of the body a single step to undo. A `return` in the body would leave it open. *>
+macro void Document.@transaction(&self; @body())
+{
+	self.table.begin_transaction(&self.cursors);
+	@body();
+	self.normalize_cursors();
+	if (self.table.end_transaction(&self.cursors)) self.is_modified = true;
+}
+
+<* Applies edits from the language server, which are in text order. The cursors stay at the same code. *>
+fn void Document.apply_server_edits(&self, TextEdit[] edits)
+{
+	self.@transaction()
+	{
+		foreach_r (&change : edits)
+		{
+			BytePos start = self.get_pos_from_lsp(change.range.start);
+			BytePos end = self.get_pos_from_lsp(change.range.end);
+			String old_text = self.table.get_slice(start, end);
+			foreach (&cur : self.cursors)
+			{
+				cur.pos = start + get_reformatted_pos(old_text, change.newText, cur.pos - start);
+				cur.anchor = start + get_reformatted_pos(old_text, change.newText, cur.anchor - start);
+			}
+			self.edit(start, end, change.newText);
+		}
+	};
+}
+
+<* Where `pos` of `old_text` is in `new_text`, which differs in its white space. It may be outside of the text. *>
+fn sz get_reformatted_pos(String old_text, String new_text, sz pos) @local
+{
+	if (pos <= 0) return pos;
+	if (pos >= old_text.len) return pos + new_text.len - old_text.len;
+	bool is_before_code = old_text[pos - 1].is_space();
+	sz letters = is_before_code ? 1 : 0;
+	foreach (letter : old_text[:pos])
+	{
+		if (!letter.is_space()) letters++;
+	}
+	foreach (i, letter : new_text)
+	{
+		if (letter.is_space()) continue;
+		letters--;
+		if (!letters) return is_before_code ? i : i + 1;
+	}
+	return new_text.len;
+}
+
+fn void Document.clear_pending_edits(&self)
+{
+	foreach (&edit : self.pending_edits) edit.text.free(mem);
+	self.pending_edits.clear();
+	self.needs_full_sync = false;
+}
+
+fn void Document.forget_server(&self)
+{
+	self.clear_pending_edits();
+	self.uri.free(mem);
+	self.uri = {};
+}
+
+fn LspPosition Document.get_lsp_position(&self, BytePos pos)
+{
+	String before = self.table.get_slice(self.get_line_start(pos), pos);
+	return { .line = self.get_line(pos), .character = core::utf16_units(before) };
+}
+
+fn BytePos Document.get_pos_from_lsp(&self, LspPosition position)
+{
+	int line = (int)position.line;
+	BytePos start = self.get_line_start_of_line(line);
+	String text = self.get_line_text(line);
+	sz units = 0;
+	foreach (i, c : text)
+	{
+		if (units >= position.character && core::utf16_units_of_byte(c)) return start + i;
+		units += core::utf16_units_of_byte(c);
+	}
+	return start + text.len;
+}
+
+<* Runs the body for each cursor, from the last to the first. *>
+macro void Document.@mutate_cursors(&self; @body(Cursor* cur))
+{
+	self.@transaction()
+	{
+		sort::quicksort(&self.cursors, &compare_cursors);
+		foreach_r (i, &cur : self.cursors)
+		{
+			sz old_len = self.table.len();
+			@body(cur);
+			sz moved_by = self.table.len() - old_len;
+			foreach (&later : self.cursors.array_view()[i + 1..])
+			{
+				later.pos += moved_by;
+				later.anchor += moved_by;
+			}
+		}
+	};
+}
+
+<*
+ Replaces the text from `start` to `end` and puts `cur` after it.
+
+ @param [&inout] cur
+*>
+fn void Document.edit_at_cursor(&self, Cursor* cur, BytePos start, BytePos end, String text)
+{
+	self.edit(start, end, text);
+	cur.move_to(start + text.len);
+}
+
+<* Makes the replacements that the body adds for each line with a cursor or selection. *>
+macro void Document.@edit_selected_lines(&self; @body(BytePos line_start, BytePos line_end, List{Replacement}* changes))
+{
+	List{Replacement} changes;
+	changes.tinit();
+	foreach (line : self.get_selected_lines())
+	{
+		@body(self.get_line_start_of_line(line), self.get_line_end_of_line(line), &changes);
+	}
+	self.@transaction()
+	{
+		self.replace_texts(changes.array_view());
+	};
+}
+
+<* The lines with a cursor or selection, in text order. *>
+fn List{int} Document.get_selected_lines(&self)
+{
+	self.normalize_cursors();
+	List{int} lines;
+	lines.tinit();
+	int next = 0;
+	foreach (&cur : self.cursors)
+	{
+		int last = self.get_line(cur.sel_end());
+		bool ends_before_text = cur.has_selection() && cur.sel_end() == self.line_starts[last];
+		if (ends_before_text) last--;
+		for (next = max(next, self.get_line(cur.sel_start())); next <= last; next++) lines.push(next);
+	}
 	return lines;
 }
 
-fn void Document.insert_codepoint(&self, Char32 c)
+<* Puts `text` at every cursor, over the selections. *>
+fn void Document.insert_text(&self, String text)
 {
-	if (c == '\n')
+	self.@mutate_cursors(; cur)
 	{
-		self.handle_enter();
-		return;
-	}
+		self.edit_at_cursor(cur, cur.sel_start(), cur.sel_end(), text);
+	};
+}
 
-	char close_pair = '\0';
+<* Types a character at every cursor. An opening bracket brings its closing one, which is typed over. *>
+fn void Document.insert_char(&self, String letter)
+{
+	const String OPENING = "([{\"'";
+	const String CLOSING = ")]}\"'";
+	bool is_closing = CLOSING.contains(letter);
+	char closing = 0;
 	if (config::settings.auto_close_brackets)
 	{
-		switch (c)
-		{
-			case '(': close_pair = ')';
-			case '[': close_pair = ']';
-			case '{': close_pair = '}';
-			case '"': close_pair = '"';
-			case '\'': close_pair = '\'';
-			default: break;
-		}
+		if (try i = OPENING.index_of(letter)) closing = CLOSING[i];
 	}
 
-	char[4] buf;
-	sz len = conv::char32_to_utf8(c, &buf) ?? 0;
-	if (len == 0) return;
-
-	self.@mutate_cursors(; cur, delta)
+	self.@mutate_cursors(; cur)
 	{
-		if (!cur.has_selection() && cur.pos < self.table.len())
-		{
-			char next_c = self.table.char_at(cur.pos);
-			if ((c == ')' && next_c == ')') || (c == ']' && next_c == ']') || (c == '}' && next_c == '}')
-				|| (c == '"' && next_c == '"')
-				|| (c == '\'' && next_c == '\''))
-			{
-				cur.pos = get_next_char_pos(&self.table, cur.pos);
-				cur.anchor = cur.pos;
-				cur.target_col = self.get_col(cur.pos);
-				return;
-			}
-		}
-
-		BytePos start_sel = cur.sel_start();
-		BytePos end_sel   = cur.sel_end();
-
-		if (close_pair != '\0')
-		{
-			char[2] pair_buf = { (char)c, close_pair };
-			self.apply_cursor_edit(cur, start_sel, end_sel, pair_buf[:2], delta);
-			cur.pos = start_sel + 1;
-			cur.anchor = cur.pos;
-		}
-		else
-		{
-			self.apply_cursor_edit(cur, start_sel, end_sel, buf[:len], delta);
-		}
-		cur.target_col = self.get_col(cur.pos);
+		BytePos start = cur.sel_start();
+		bool types_over = is_closing && !cur.has_selection() && self.table.char_at(start) == letter[0];
+		if (!types_over) self.edit_at_cursor(cur, start, cur.sel_end(), closing ? string::tformat("%s%c", letter, closing) : letter);
+		cur.move_to(start + letter.len);
 	};
+}
+
+<* The spaces and tabs before the text of the line at `pos`, up to `pos`. *>
+fn String Document.get_indent(&self, BytePos pos)
+{
+	String line = self.table.get_slice(self.get_line_start(pos), pos);
+	return line[:line.len - line.trim_left(" \t").len];
 }
 
 fn void Document.handle_enter(&self)
 {
-	self.@mutate_cursors(; cur, delta)
+	self.@mutate_cursors(; cur)
 	{
-		BytePos start_sel = cur.sel_start();
-		BytePos end_sel   = cur.sel_end();
-
-		BytePos line_start = self.get_line_start(start_sel);
-		BytePos pos        = line_start;
-		DString indent;
-		indent.tinit();
-
-		while (pos < start_sel)
-		{
-			char ch = self.table.char_at(pos);
-			if (ch == ' ' || ch == '\t')
-			{
-				indent.append_char(ch);
-				pos++;
-			}
-			else
-			{
-				break;
-			}
-		}
-
-		bool between_braces = false;
-		if (start_sel > 0 && end_sel < self.table.len())
-		{
-			char prev_c = self.table.char_at(get_prev_char_pos(&self.table, start_sel));
-			char next_c = self.table.char_at(end_sel);
-			if (prev_c == '{' && next_c == '}') between_braces = true;
-		}
-
-		if (between_braces)
-		{
-			DString ins;
-			ins.tinit();
-			ins.append_char('\n');
-			ins.append(indent.str_view());
-			ins.append_char('\t');
-
-			BytePos target_cursor = start_sel + ins.str_view().len;
-
-			ins.append_char('\n');
-			ins.append(indent.str_view());
-
-			String ins_str = ins.str_view();
-			self.apply_cursor_edit(cur, start_sel, end_sel, (char[])ins_str, delta);
-
-			cur.pos = target_cursor;
-			cur.anchor = cur.pos;
-			cur.target_col = self.get_col(cur.pos);
-			return;
-		}
-
-		if (start_sel > 0)
-		{
-			char last_c = self.table.char_at(get_prev_char_pos(&self.table, start_sel));
-			if (last_c == '{' || last_c == ':')
-			{
-				indent.append_char('\t');
-			}
-		}
-
-		DString ins;
-		ins.tinit();
-		ins.append_char('\n');
-		ins.append(indent.str_view());
-
-		String ins_str = ins.str_view();
-		self.apply_cursor_edit(cur, start_sel, end_sel, (char[])ins_str, delta);
+		BytePos start = cur.sel_start();
+		BytePos end = cur.sel_end();
+		char before = start > 0 ? self.table.char_at(start - 1) : 0;
+		bool is_between_braces = before == '{' && self.table.char_at(end) == '}';
+		String indent = self.get_indent(start);
+		String text = string::tformat("\n%s%s", indent, before == '{' || before == ':' ? "\t" : "");
+		self.edit_at_cursor(cur, start, end, is_between_braces ? string::tformat("%s\n%s", text, indent) : text);
+		cur.move_to(start + text.len);
 	};
 }
 
-fn void Document.handle_backspace(&self)
+<* Deletes the selections. A cursor without one deletes up to where `move` goes. *>
+fn void Document.delete_to(&self, CursorMove move)
 {
-	self.@mutate_cursors(; cur, delta)
+	self.@mutate_cursors(; cur)
 	{
-		switch
+		if (!cur.has_selection()) cur.pos = move(&self.table, cur.pos);
+		self.edit_at_cursor(cur, cur.sel_start(), cur.sel_end(), "");
+	};
+}
+
+fn void Document.indent_block(&self)
+{
+	self.@edit_selected_lines(; line_start, line_end, changes)
+	{
+		changes.push({ line_start, line_start, "\t" });
+	};
+}
+
+fn void Document.outdent_block(&self)
+{
+	self.@edit_selected_lines(; line_start, line_end, changes)
+	{
+		String indent = self.get_indent(line_end);
+		sz removed = 0;
+		if (indent.starts_with("\t"))
 		{
-			case cur.has_selection():
-				self.apply_cursor_edit(cur, cur.sel_start(), cur.sel_end(), { }, delta);
-			case cur.pos > 0:
-				BytePos prev = get_prev_char_pos(&self.table, cur.pos);
-				self.apply_cursor_edit(cur, prev, cur.pos, { }, delta);
-		}
-	};
-}
-
-fn void Document.handle_delete(&self)
-{
-	self.@mutate_cursors(; cur, delta)
-	{
-		switch
-		{
-			case cur.has_selection():
-				self.apply_cursor_edit(cur, cur.sel_start(), cur.sel_end(), { }, delta);
-			case cur.pos < self.table.len():
-				BytePos next = get_next_char_pos(&self.table, cur.pos);
-				self.apply_cursor_edit(cur, cur.pos, next, { }, delta);
-		}
-	};
-}
-
-fn void Document.delete_word_left(&self)
-{
-	self.@mutate_cursors(; cur, delta)
-	{
-		BytePos s = cur.has_selection() ? cur.sel_start() : get_prev_word_pos(&self.table, cur.pos);
-		BytePos e = cur.has_selection() ? cur.sel_end() : cur.pos;
-		if (e > s) self.apply_cursor_edit(cur, s, e, { }, delta);
-	};
-}
-
-fn void Document.delete_word_right(&self)
-{
-	self.@mutate_cursors(; cur, delta)
-	{
-		BytePos s = cur.has_selection() ? cur.sel_start() : cur.pos;
-		BytePos e = cur.has_selection() ? cur.sel_end() : get_next_word_pos(&self.table, cur.pos);
-		if (e > s) self.apply_cursor_edit(cur, s, e, { }, delta);
-	};
-}
-
-fn void Document.delete_selection(&self)
-{
-	self.@mutate_cursors(; cur, delta)
-	{
-		if (cur.has_selection())
-		{
-			self.apply_cursor_edit(cur, cur.sel_start(), cur.sel_end(), { }, delta);
-		}
-	};
-}
-
-fn void Document.indent_block(&self, bool outdent)
-{
-	self.@mutate_selected_lines(; l, l_start, l_end)
-	{
-		if (outdent)
-		{
-			if (l_start < l_end)
-			{
-				char ch    = self.table.char_at(l_start);
-				sz del_len = 0;
-				switch (ch)
-				{
-					case '\t':
-						del_len = 1;
-					case ' ':
-						BytePos p = l_start;
-						while (p < l_end && del_len < (sz)config::settings.tab_size && self.table.char_at(p) == ' ')
-						{
-							del_len++;
-							p++;
-						}
-					default: break;
-				}
-
-				if (del_len > 0)
-				{
-					self.table.delete_range(l_start, l_start + del_len);
-					self.update_line_index_on_edit(l_start, del_len, 0);
-					self.shift_cursors_after_edit(l_start, del_len, 0);
-				}
-			}
+			removed = 1;
 		}
 		else
 		{
-			self.table.insert_bytes(l_start, (char[])"\t");
-			self.update_line_index_on_edit(l_start, 0, 1);
-			self.shift_cursors_after_edit(l_start, 0, 1);
+			while (removed < min(indent.len, config::settings.tab_size) && indent[removed] == ' ') removed++;
 		}
+		if (removed) changes.push({ line_start, line_start + removed, "" });
 	};
 }
 
 fn void Document.toggle_comment(&self)
 {
-	List{int} lines = self.get_selected_or_cursor_lines();
-	if (lines.len() == 0) return;
-
 	bool all_commented = true;
-	foreach (l : lines)
+	foreach (line : self.get_selected_lines())
 	{
-		BytePos l_start = self.get_line_start_of_line(l);
-		BytePos l_end   = self.get_line_end(l_start);
-		if (l_end <= l_start) continue;
-
-		BytePos p = l_start;
-		while (p < l_end && (self.table.char_at(p) == ' ' || self.table.char_at(p) == '\t')) p++;
-
-		if (p + 1 >= l_end || self.table.char_at(p) != '/' || self.table.char_at(p + 1) != '/')
-		{
-			all_commented = false;
-			break;
-		}
+		String text = self.get_line_text(line);
+		if (text && !text.trim_left(" \t").starts_with("//")) all_commented = false;
 	}
 
-	self.@mutate_selected_lines(; l, l_start, l_end)
+	self.@edit_selected_lines(; line_start, line_end, changes)
 	{
-		BytePos p = l_start;
-		while (p < l_end && (self.table.char_at(p) == ' ' || self.table.char_at(p) == '\t')) p++;
-
-		if (all_commented)
+		BytePos start = line_start + self.get_indent(line_end).len;
+		String text = self.table.get_slice(start, line_end);
+		sz removed = text.starts_with("// ") ? 3 : 2;
+		switch
 		{
-			if (p + 1 < l_end && self.table.char_at(p) == '/' && self.table.char_at(p + 1) == '/')
-			{
-				BytePos del_len = (p + 2 < l_end && self.table.char_at(p + 2) == ' ') ? 3 : 2;
-				self.table.delete_range(p, p + del_len);
-				self.update_line_index_on_edit(p, del_len, 0);
-				self.shift_cursors_after_edit(p, del_len, 0);
-			}
-		}
-		else
-		{
-			self.table.insert_bytes(p, (char[])"// ");
-			self.update_line_index_on_edit(p, 0, 3);
-			self.shift_cursors_after_edit(p, 0, 3);
+			case !all_commented: changes.push({ start, start, "// " });
+			case text.len > 0:   changes.push({ start, start + removed, "" });
 		}
 	};
 }
 
 fn void Document.duplicate_line(&self)
 {
-	List{int} lines = self.get_selected_or_cursor_lines();
-	if (lines.len() == 0) return;
+	List{int} lines = self.get_selected_lines();
+	BytePos end = self.get_line_end_of_line(lines[^1]);
+	String copy = string::tformat("\n%s", self.table.get_slice(self.get_line_start_of_line(lines[0]), end));
+	self.@transaction()
+	{
+		self.edit(end, end, copy);
+		self.shift_cursors(copy.len);
+	};
+}
 
-	self.table.begin_transaction(&self.cursors);
-
-	int first_line = lines[0];
-	int last_line  = lines[lines.len() - 1];
-
-	BytePos block_start = self.get_line_start_of_line(first_line);
-	BytePos block_end   = self.get_line_end(self.get_line_start_of_line(last_line));
-
-	DString block_str;
-	block_str.tinit();
-	block_str.append_char('\n');
-	self.table.append_range_to_dstring(&block_str, block_start, block_end);
-
-	String text = block_str.str_view();
-	self.table.insert_bytes(block_end, (char[])text);
-	self.update_line_index_on_edit(block_end, 0, text.len);
-
-	sz shift_delta = text.len;
+fn void Document.shift_cursors(&self, sz distance)
+{
 	foreach (&cur : self.cursors)
 	{
-		cur.pos += shift_delta;
-		cur.anchor += shift_delta;
-		cur.target_col = self.get_col(cur.pos);
+		cur.pos += distance;
+		cur.anchor += distance;
 	}
-
-	self.normalize_cursors();
-	self.table.end_transaction(&self.cursors);
-	self.is_modified = true;
 }
 
 fn void Document.delete_line(&self)
 {
-	self.@mutate_selected_lines(; l, l_start, l_end)
+	self.@edit_selected_lines(; line_start, line_end, changes)
 	{
-		BytePos del_start = l_start;
-		BytePos del_end   = l_end;
-
-		if (del_end < self.table.len())
+		bool is_next = changes.len() && (*changes)[^1].end == line_start;
+		if (!is_next) changes.push({ .start = line_start });
+		Replacement* deleted = &(*changes)[^1];
+		deleted.end = min(line_end + 1, self.table.len());
+		if (line_end == self.table.len() && deleted.start > 0)
 		{
-			if (self.table.char_at(del_end) == '\r' && self.table.char_at(del_end + 1) == '\n')
-			{
-				del_end += 2;
-			}
-			else if (self.table.char_at(del_end) == '\n' || self.table.char_at(del_end) == '\r')
-			{
-				del_end += 1;
-			}
-		}
-		else if (del_start > 0)
-		{
-			if (self.table.char_at(del_start - 1) == '\n')
-			{
-				del_start--;
-				if (del_start > 0 && self.table.char_at(del_start - 1) == '\r')
-				{
-					del_start--;
-				}
-			}
-		}
-
-		BytePos del_len = del_end - del_start;
-		if (del_len > 0)
-		{
-			self.table.delete_range(del_start, del_end);
-			self.update_line_index_on_edit(del_start, del_len, 0);
-			self.shift_cursors_after_edit(del_start, del_len, 0);
+			// Without a line break after it, the one before goes.
+			deleted.start--;
+			if (deleted.start > 0 && self.table.char_at(deleted.start - 1) == '\r') deleted.start--;
 		}
 	};
 }
 
 fn void Document.move_lines_vertical(&self, bool move_up)
 {
-	List{int} lines = self.get_selected_or_cursor_lines();
-	if (lines.len() == 0) return;
+	List{int} lines = self.get_selected_lines();
+	int first = lines[0];
+	int last = lines[^1];
+	if (move_up ? first == 0 : last == self.get_total_lines() - 1) return;
 
-	int first_l = lines[0];
-	int last_l  = lines[lines.len() - 1];
-	int tot     = self.get_total_lines();
+	// The selected lines and the line they swap with, in document order.
+	int lower_line = move_up ? first : last + 1;
+	BytePos start = self.get_line_start_of_line(move_up ? first - 1 : first);
+	BytePos lower_start = self.get_line_start_of_line(lower_line);
+	BytePos end = self.get_line_end_of_line(move_up ? last : lower_line);
+	sz upper_len = lower_start - start;
+	sz lower_len = end - lower_start + 1;
+	String swapped = string::tformat("%s\n%s", self.table.get_slice(lower_start, end), self.table.get_slice(start, lower_start - 1));
 
-	if (move_up && first_l == 0) return;
-	if (!move_up && last_l >= tot - 1) return;
-
-	self.table.begin_transaction(&self.cursors);
-
-	if (move_up)
+	self.@transaction()
 	{
-		int target_l = first_l - 1;
-		BytePos target_start = self.get_line_start_of_line(target_l);
-		BytePos target_end   = self.get_line_end(target_start);
-
-		BytePos block_start  = self.get_line_start_of_line(first_l);
-		BytePos block_end    = self.get_line_end(self.get_line_start_of_line(lines[lines.len() - 1]));
-
-		String target_str = self.table.get_slice(target_start, target_end, tmem);
-		String block_str  = self.table.get_slice(block_start, block_end, tmem);
-
-		DString combined;
-		combined.tinit();
-		combined.append(block_str);
-		combined.append_char('\n');
-		combined.append(target_str);
-
-		String s = combined.str_view();
-		BytePos total_span = block_end - target_start;
-		self.table.replace_range(target_start, block_end, (char[])s);
-		self.update_line_index_on_edit(target_start, total_span, s.len);
-
-		sz shift = target_str.len + 1;
-		foreach (&cur : self.cursors)
-		{
-			cur.pos -= shift;
-			cur.anchor -= shift;
-			cur.target_col = self.get_col(cur.pos);
-		}
-	}
-	else
-	{
-		int target_l = last_l + 1;
-		BytePos block_start  = self.get_line_start_of_line(first_l);
-		BytePos block_end    = self.get_line_end(self.get_line_start_of_line(last_l));
-
-		BytePos target_start = self.get_line_start_of_line(target_l);
-		BytePos target_end   = self.get_line_end(target_start);
-
-		String block_str  = self.table.get_slice(block_start, block_end, tmem);
-		String target_str = self.table.get_slice(target_start, target_end, tmem);
-
-		DString combined;
-		combined.tinit();
-		combined.append(target_str);
-		combined.append_char('\n');
-		combined.append(block_str);
-
-		String s = combined.str_view();
-		BytePos total_span = target_end - block_start;
-		self.table.replace_range(block_start, target_end, (char[])s);
-		self.update_line_index_on_edit(block_start, total_span, s.len);
-
-		sz shift = target_str.len + 1;
-		foreach (&cur : self.cursors)
-		{
-			cur.pos += shift;
-			cur.anchor += shift;
-			cur.target_col = self.get_col(cur.pos);
-		}
-	}
-
-	self.normalize_cursors();
-	self.table.end_transaction(&self.cursors);
-	self.is_modified = true;
+		self.edit(start, end, swapped);
+		self.shift_cursors(move_up ? -upper_len : lower_len);
+	};
 }
 
 fn void Document.convert_case_selection(&self, bool to_upper)
 {
-	self.table.begin_transaction(&self.cursors);
-	sort::quicksort(&self.cursors, fn int (Cursor a, Cursor b) => compare_cursors(&a, &b));
-
-	for (sz k = self.cursors.len(); k > 0; k--)
+	self.@mutate_cursors(; cur)
 	{
-		sz i = k - 1;
-		Cursor* cur = &self.cursors[i];
-		if (cur.has_selection())
-		{
-			BytePos start = cur.sel_start();
-			BytePos end   = cur.sel_end();
-
-			String text = self.table.get_slice(start, end, tmem);
-			String modified = to_upper ? text.to_upper_tcopy() : text.to_lower_tcopy();
-
-			self.table.replace_range(start, end, (char[])modified);
-			self.update_line_index_on_edit(start, end - start, modified.len);
-
-			if (cur.pos >= cur.anchor)
-			{
-				cur.anchor = start;
-				cur.pos    = start + modified.len;
-			}
-			else
-			{
-				cur.pos    = start;
-				cur.anchor = start + modified.len;
-			}
-			cur.target_col = self.get_col(cur.pos);
-		}
-	}
-	self.normalize_cursors();
-	self.table.end_transaction(&self.cursors);
-	self.is_modified = true;
+		String text = self.table.get_slice(cur.sel_start(), cur.sel_end());
+		self.edit(cur.sel_start(), cur.sel_end(), to_upper ? text.to_upper_tcopy() : text.to_lower_tcopy());
+	};
 }
 
 fn void Document.jump_to_matching_bracket(&self, bool select)
 {
-	if (self.table.len() == 0) return;
-	Cursor* cur = self.primary_cursor();
-	BytePos p   = cur.pos;
-	if (p >= self.table.len()) p = self.table.len() - 1;
-
-	char c          = self.table.char_at(p);
-	char match_char = '\0';
-	bool forward    = true;
-
-	switch (c)
-	{
-		case '(': match_char = ')'; forward = true;
-		case '[': match_char = ']'; forward = true;
-		case '{': match_char = '}'; forward = true;
-		case ')': match_char = '('; forward = false;
-		case ']': match_char = '['; forward = false;
-		case '}': match_char = '{'; forward = false;
-		default:
-			if (p > 0)
-			{
-				p = get_prev_char_pos(&self.table, p);
-				c = self.table.char_at(p);
-				switch (c)
-				{
-					case '(': match_char = ')'; forward = true;
-					case '[': match_char = ']'; forward = true;
-					case '{': match_char = '}'; forward = true;
-					case ')': match_char = '('; forward = false;
-					case ']': match_char = '['; forward = false;
-					case '}': match_char = '{'; forward = false;
-					default: break;
-				}
-			}
-	}
-
-	if (match_char == '\0') return;
-
-	int depth     = 1;
+	const String BRACKETS = "()[]{}";
 	BytePos total = self.table.len();
+	if (!total) return;
+	Cursor* cur = self.primary_cursor();
+	BytePos pos = min(cur.pos, total - 1);
 
-	if (forward)
+	sz? found = BRACKETS.index_of_char(self.table.char_at(pos));
+	if (catch found)
 	{
-		for (BytePos i = p + 1; i < total; i = get_next_char_pos(&self.table, i))
-		{
-			char ch = self.table.char_at(i);
-			switch
-			{
-				case ch == c: depth++;
-				case ch == match_char:
-					depth--;
-					if (depth == 0)
-					{
-						cur.pos = i;
-						if (!select) cur.anchor = cur.pos;
-						cur.target_col = self.get_col(cur.pos);
-						return;
-					}
-			}
-		}
+		pos = get_prev_char_pos(&self.table, pos);
+		found = BRACKETS.index_of_char(self.table.char_at(pos));
 	}
-	else
+	if (catch found) return;
+
+	bool is_open = found % 2 == 0;
+	char bracket = BRACKETS[found];
+	char match   = BRACKETS[is_open ? found + 1 : found - 1];
+	int depth    = 1;
+	while (is_open || pos > 0)
 	{
-		BytePos i = p;
-		while (i > 0)
+		pos = is_open ? get_next_char_pos(&self.table, pos) : get_prev_char_pos(&self.table, pos);
+		if (pos >= total) return;
+		char c = self.table.char_at(pos);
+		switch
 		{
-			i = get_prev_char_pos(&self.table, i);
-			char ch = self.table.char_at(i);
-			switch
-			{
-				case ch == c: depth++;
-				case ch == match_char:
-					depth--;
-					if (depth == 0)
-					{
-						cur.pos = i;
-						if (!select) cur.anchor = cur.pos;
-						cur.target_col = self.get_col(cur.pos);
-						return;
-					}
-			}
+			case c == bracket:
+				depth++;
+			case c == match:
+				depth--;
+				if (depth > 0) continue;
+				self.select(select ? cur.anchor : pos, pos);
+				return;
 		}
 	}
 }
 
 fn void Document.add_cursor_vertical(&self, bool above)
 {
-	foreach (&cur : self.cursors)
+	if (self.has_selection()) return;
+	sz count = self.cursors.len();
+	for (sz i = 0; i < count; i++)
 	{
-		if (cur.has_selection()) return;
+		Cursor cur = self.cursors[i];
+		int line = self.get_line(cur.pos) + (above ? -1 : 1);
+		if (line < 0 || line >= self.get_total_lines()) continue;
+		BytePos pos = self.get_pos_from_line_col(line, cur.target_col);
+		self.cursors.push({ pos, pos, cur.target_col });
 	}
-
-	List{Cursor} new_list;
-	new_list.tinit(self.cursors.len() * 2);
-	int tot = self.get_total_lines();
-
-	foreach (&cur : self.cursors)
-	{
-		new_list.push(*cur);
-		int line = self.get_line(cur.pos);
-		int target_l = above ? (line - 1) : (line + 1);
-		if (target_l >= 0 && target_l < tot)
-		{
-			BytePos new_p = self.get_pos_from_line_col(target_l, cur.target_col);
-			new_list.push({ new_p, new_p, cur.target_col });
-		}
-	}
-	self.cursors.clear();
-	foreach (&cur : new_list) self.cursors.push(*cur);
-	self.normalize_cursors();
+	self.normalize_cursors(keeps_columns: true);
 }
 
-fn void Document.add_next_occurrence(&self, Tab* tab, int visible_lines, int visible_cols) => @pool()
+<* The first `query` that no selection touches. *>
+fn BytePos? Document.find_unselected(&self, String query)
 {
-	Cursor* prim = self.primary_cursor();
-
-	if (!prim.has_selection())
+	foreach (found : self.table.find_all(query, case_sensitive: true))
 	{
-		TextRange bounds = get_word_bounds(&self.table, prim.pos);
-		if (bounds.start < bounds.end)
-		{
-			prim.anchor = bounds.start;
-			prim.pos = bounds.end;
-			prim.target_col = self.get_col(prim.pos);
-			tab.ensure_pos_visible(prim.pos, visible_lines, visible_cols);
-			return;
-		}
+		if (!self.is_selected(found, found + query.len)) return found;
 	}
-
-	String query = self.table.get_slice(prim.sel_start(), prim.sel_end(), tmem);
-	if (query.len == 0) return;
-	sz qlen = query.len;
-	if (self.table.len() < qlen) return;
-
-	BytePos max_end = 0;
-	foreach (&c : self.cursors)
-	{
-		max_end = math::max(max_end, c.sel_end());
-	}
-
-	if (max_end + qlen <= self.table.len())
-	{
-		if (try next_idx = self.table.find_forward(max_end, query, true))
-		{
-			BytePos n_start = next_idx;
-			BytePos n_end = n_start + qlen;
-			self.cursors.push({ .pos = n_end, .anchor = n_start, .target_col = self.get_col(n_end) });
-			self.normalize_cursors();
-			tab.ensure_pos_visible(n_end, visible_lines, visible_cols);
-			return;
-		}
-	}
-
-	BytePos scan_pos = 0;
-	while (scan_pos + qlen <= self.table.len())
-	{
-		if (try idx = self.table.find_forward(scan_pos, query, true))
-		{
-			BytePos match_start = idx;
-			BytePos match_end = match_start + qlen;
-
-			bool already_selected = false;
-			foreach (&c : self.cursors)
-			{
-				if (c.sel_start() == match_start && c.sel_end() == match_end)
-				{
-					already_selected = true;
-					break;
-				}
-			}
-
-			if (!already_selected)
-			{
-				self.cursors.push({ .pos = match_end, .anchor = match_start, .target_col = self.get_col(match_end) });
-				self.normalize_cursors();
-				tab.ensure_pos_visible(match_end, visible_lines, visible_cols);
-				return;
-			}
-			scan_pos = match_start + 1;
-		}
-		else
-		{
-			break;
-		}
-	}
+	return NOT_FOUND~;
 }
 
-fn void Document.undo(&self)
+fn void Document.step_history(&self, bool is_undo)
 {
-	BytePos edit_start;
-	BytePos del_len;
-	BytePos ins_len;
-	if (self.table.undo_with_range(&self.cursors, &edit_start, &del_len, &ins_len))
-	{
-		self.rebuild_line_index();
-		self.normalize_cursors();
-		self.is_modified = true;
-	}
-}
-
-fn void Document.redo(&self)
-{
-	BytePos edit_start;
-	BytePos del_len;
-	BytePos ins_len;
-	if (self.table.redo_with_range(&self.cursors, &edit_start, &del_len, &ins_len))
-	{
-		self.rebuild_line_index();
-		self.normalize_cursors();
-		self.is_modified = true;
-	}
+	if (!self.table.step_history(&self.cursors, is_undo)) return;
+	self.rebuild_line_index();
+	self.is_modified = true;
 }
 
 struct Tab
 {
 	Document doc;
+	bool is_paste_target;
 	int scroll_line;
 	int scroll_col;
 }
 
-fn void Tab.init(
-	&self,
-	Allocator allocator,
-	String filepath = "untitled.c3",
-	bool file_specified = false,
-	char[] content = { },
-	bool is_mmap = false,
-	FileMmap mmap_handle = { },
-	bool owns_buffer = true
-)
+<* @param [&in] lm *>
+fn void Tab.ensure_pos_visible(&self, BytePos pos, LayoutMetrics* lm)
 {
-	self.doc.init(allocator, filepath, file_specified, content, is_mmap, mmap_handle, owns_buffer);
-	self.scroll_line = 0;
-	self.scroll_col = 0;
+	LineCol shown = self.doc.get_line_col(pos);
+	self.scroll_line = math::clamp(self.scroll_line, shown.line - lm.visible_lines + 1, shown.line);
+	self.scroll_col = math::clamp(self.scroll_col, shown.col - lm.visible_cols + 1, shown.col);
 }
 
-fn void Tab.free(&self, Allocator allocator)
+<* @param [&in] lm *>
+fn void Tab.ensure_cursor_visible(&self, LayoutMetrics* lm) => self.ensure_pos_visible(self.doc.primary_cursor().pos, lm);
+
+<*
+ How much of the document is above the window, up to 1 for the last page.
+
+ @param [&in] lm
+*>
+fn float Tab.get_scroll_ratio(&self, LayoutMetrics* lm)
 {
-	self.doc.free(allocator);
-	*self = { };
+	int max_scroll = max(1, self.doc.get_total_lines() - lm.visible_lines);
+	return min(1.0f, (float)self.scroll_line / max_scroll);
 }
 
-fn void Tab.ensure_pos_visible(&self, BytePos pos, int visible_lines, int visible_cols)
+<*
+ The thumb of the scrollbar in a document that does not fit.
+
+ @param [&in] lm
+*>
+fn IntRect Tab.get_scrollbar_thumb(&self, LayoutMetrics* lm)
 {
-	int cursor_line  = self.doc.get_line(pos);
-	switch
+	IntRect track = lm.scrollbar_rect;
+	int total_lines = self.doc.get_total_lines();
+	int height = max(config::LAYOUT_METRICS.scrollbar_min_thumb_h, track.height * lm.visible_lines / total_lines);
+	int free_height = track.height - height;
+	return { track.x, track.y + (int)(free_height * self.get_scroll_ratio(lm)), track.width, height };
+}
+
+<*
+ How many pixels of the minimap are above its top.
+
+ @param [&in] lm
+*>
+fn int Tab.get_minimap_scroll(&self, LayoutMetrics* lm)
+{
+	int total_lines = self.doc.get_total_lines();
+	int hidden_height = max(0, total_lines * config::LAYOUT_METRICS.minimap_line_h - lm.minimap_rect.height);
+	return (int)(self.get_scroll_ratio(lm) * hidden_height);
+}
+
+<*
+ The box around the visible lines in the minimap.
+
+ @param [&in] lm
+*>
+fn IntRect Tab.get_minimap_view(&self, LayoutMetrics* lm)
+{
+	const CONFIG = config::LAYOUT_METRICS;
+	IntRect area = lm.minimap_rect;
+	int height = max(CONFIG.minimap_min_thumb_h, lm.visible_lines * CONFIG.minimap_line_h);
+	int offset = self.scroll_line * CONFIG.minimap_line_h - self.get_minimap_scroll(lm);
+	return { area.x, area.y + math::clamp(offset, 0, max(0, area.height - height)), area.width, height };
+}
+
+<*
+ Moves the thumb of the scrollbar to `y`.
+
+ @param [&in] lm
+*>
+fn void Tab.drag_scrollbar(&self, int y, LayoutMetrics* lm)
+{
+	self.scroll_to_thumb(y, self.get_scrollbar_thumb(lm), lm.scrollbar_rect.height, lm);
+}
+
+<*
+ Moves the box of the minimap to `y`. In a short document it only goes as far as the code.
+
+ @param [&in] lm
+*>
+fn void Tab.drag_minimap(&self, int y, LayoutMetrics* lm)
+{
+	int code_height = self.doc.get_total_lines() * config::LAYOUT_METRICS.minimap_line_h;
+	self.scroll_to_thumb(y, self.get_minimap_view(lm), min(lm.minimap_rect.height, code_height), lm);
+}
+
+<*
+ Scrolls so that `thumb`, which moves in a track of `track_height`, gets to `y`.
+
+ @param [&in] lm
+*>
+fn void Tab.scroll_to_thumb(&self, int y, IntRect thumb, int track_height, LayoutMetrics* lm)
+{
+	if (y == thumb.y) return;
+	int max_scroll = max(0, self.doc.get_total_lines() - lm.visible_lines);
+	int free_height = max(1, track_height - thumb.height);
+	float ratio = (float)(y - lm.tab_bar_height) / free_height;
+	self.scroll_line = (int)math::round(math::clamp(ratio, 0.0f, 1.0f) * max_scroll);
+}
+
+<* Reads the file again. *>
+fn void? Tab.reload(&self)
+{
+	self.doc.reload()!;
+	self.scroll_line = min(self.scroll_line, self.doc.get_total_lines() - 1);
+}
+
+<*
+ The position closest to a point of the window.
+
+ @param [&in] lm
+*>
+fn BytePos Tab.get_text_pos(&self, GfxPoint point, LayoutMetrics* lm)
+{
+	int line = (point.y - lm.text_start_y) / lm.line_height + self.scroll_line;
+	int col = (point.x - lm.text_start_x + lm.char_width / 2) / lm.char_width + self.scroll_col;
+	return self.doc.get_pos_from_line_col(line, col);
+}
+
+<*
+ Puts the cursor at a line and column, both counted from 0, and scrolls to it.
+
+ @param [&in] lm
+*>
+fn void Tab.goto(&self, int line, int col, LayoutMetrics* lm)
+{
+	self.goto_pos(self.doc.get_pos_from_line_col(line, col), lm);
+}
+
+<* @param [&in] lm *>
+fn void Tab.goto_pos(&self, BytePos pos, LayoutMetrics* lm)
+{
+	self.doc.set_cursor(pos);
+	self.ensure_cursor_visible(lm);
+}
+
+<* @param [&in] lm *>
+fn void Tab.select_match(&self, BytePos start, sz len, LayoutMetrics* lm)
+{
+	self.doc.select(start, start + len);
+	self.ensure_cursor_visible(lm);
+}
+
+<*
+ Selects the word at the cursor or, if there is a selection, adds the next text like it.
+
+ @param [&in] lm
+*>
+fn void Tab.add_next_occurrence(&self, LayoutMetrics* lm)
+{
+	Document* doc = &self.doc;
+	Cursor* primary = doc.primary_cursor();
+	if (!primary.has_selection())
 	{
-		case cursor_line < self.scroll_line:
-			self.scroll_line = cursor_line;
-		case cursor_line >= self.scroll_line + visible_lines:
-			self.scroll_line = cursor_line - visible_lines + 1;
+		TextRange word = get_word_bounds(&doc.table, primary.pos);
+		if (word.start < word.end) self.select_match(word.start, word.end - word.start, lm);
+		return;
 	}
-	self.scroll_line = math::clamp(self.scroll_line, 0, math::max(0, self.doc.get_total_lines() - 1));
 
-	int cursor_col = self.doc.get_col(pos);
-	switch
+	String query = doc.table.get_slice(primary.sel_start(), primary.sel_end());
+	BytePos last_end = 0;
+	foreach (&cur : doc.cursors) last_end = max(last_end, cur.sel_end());
+	if (try found = doc.table.find_forward(last_end, query, case_sensitive: true) ?? doc.find_unselected(query))
 	{
-		case cursor_col < self.scroll_col:
-			self.scroll_col = cursor_col;
-		case cursor_col >= self.scroll_col + visible_cols:
-			self.scroll_col = cursor_col - visible_cols + 1;
+		doc.cursors.push({ .pos = found + query.len, .anchor = found });
+		doc.normalize_cursors();
+		self.ensure_pos_visible(found + query.len, lm);
 	}
-	if (self.scroll_col < 0) self.scroll_col = 0;
-}
-
-fn void Tab.ensure_cursor_visible(&self, int visible_lines, int visible_cols)
-{
-	self.ensure_pos_visible(self.doc.primary_cursor().pos, visible_lines, visible_cols);
 }

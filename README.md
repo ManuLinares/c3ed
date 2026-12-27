@@ -3,12 +3,20 @@
 text editor and micro-IDE for C3
 
 ```bash
+git clone --recursive https://github.com/ManuLinares/c3ed && cd c3ed
+
 c3c build linux
 # c3c build windows
 # c3c build macos
 
 # Open specific file or project folder
 build/c3ed src/myfile.c3
+```
+
+C3 completion, diagnostics, hover, signatures and navigation come from [c3ls](https://github.com/c3lang/c3ls), built into c3ed. It needs `c3c` in the `PATH`. To update it:
+
+```bash
+git submodule update --remote deps/c3ls
 ```
 
 ---
@@ -34,7 +42,9 @@ build/c3ed src/myfile.c3
 |  |  |
 | :--- | :--- |
 | `Tab` / `Shift + Tab` | Indent / outdent |
+| `Tab` | Accept suggestion, next placeholder |
 | `Ctrl + /` or `Ctrl + M` | Toggle comment `//` |
+| `Ctrl + Shift + I` | Format file or selection |
 | `Ctrl + Shift + D` | Duplicate line |
 | `Ctrl + Shift + K` | Delete line |
 | `Alt + Up` / `Down` | Move line up / down |
@@ -59,7 +69,7 @@ build/c3ed src/myfile.c3
 |  |  |
 | :--- | :--- |
 | `Ctrl + T` | New tab |
-| `Ctrl + W` | Close tab |
+| `Ctrl + W` / `Middle click` | Close tab |
 | `Ctrl + Tab` / `Ctrl + Shift + Tab` | Next / previous tab |
 | `Alt + 1` .. `Alt + 9` | Switch to tab N |
 | `Ctrl + S` / `Ctrl + Shift + S` | Save / save as |
@@ -72,14 +82,10 @@ build/c3ed src/myfile.c3
 | `F5` | `c3c run` |
 | `Ctrl + F5` | `c3c compile-run <file>` |
 | `Ctrl + Shift + F5` | `c3c compile <file>` |
-| `F1` | Go to definition |
+| `F12` | Go to definition |
 | `Ctrl + Space` | Trigger autocomplete |
 | `Ctrl + ~` | Toggle build terminal panel |
 | `Ctrl + +` / `Ctrl + -` / `Ctrl + Wheel` | Font zoom |
-
----
-
-_go to def should be F12 but I must recompile raylib to prevent F12 take a screenshot and I'm lazy._
 
 ---
 
@@ -88,14 +94,20 @@ _go to def should be F12 but I must recompile raylib to prevent F12 take a scree
 ```text
 src/
 - config.c3         // Theme, colors, editor settings
-- platform.c3       // Platform/Graphics abstraction layer (wraps Raylib)
+- platform.c3       // Window, input, clipboard (std::gfx)
+- platform_draw.c3  // Shapes and glyph atlas (OpenGL)
 - piecetable.c3     // Piece table data structure, undo stack, fast search
-- syntax.c3         // Tokenizer, lexer, line state machine
+- syntax.c3         // Colors for the tokens of the c3ls lexer
 - document.c3       // Document model, cursors, Tab viewport, text actions
-- workspace.c3      // Workspace, DiagnosticsStore, GitDiffStore, FileWatcher, LSP symbols
+- workspace.c3      // Workspace, diagnostics, git marks, changes on disk
 - modal.c3          // ModalState, Find/Replace, Fuzzy file picker, Grep, Symbol outline
-- ui_font.c3        // Font loading, fallback font chain, glyph drawing
+- ui_font.c3        // Font loading (stb_truetype), fallback font chain, glyph drawing
 - ui_render.c3      // Layout metrics, UI widgets, read-only render pipeline
+- lsp_client.c3     // Talks to c3ls
+- lsp_server.c3     // Runs c3ls (`c3ed --lsp`)
+- assist.c3         // Suggestions, signatures, hover, go to definition
+- markdown.c3       // Markdown for the hover popup
+- snippet.c3        // Completion snippets and their placeholders
 - editor.c3         // Editor coordinator, commands, keybindings, session persistence
 - main.c3           // App entry point, window lifecycle, event polling loop
 ```

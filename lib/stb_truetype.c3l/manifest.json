@@ -1,0 +1,14 @@
+{
+	"provides": "stb_truetype",
+	"targets": {
+		"linux-x64": {
+			"linked-libraries": [ "stb_truetype", "m" ]
+		},
+		"windows-x64": {
+			"linked-libraries": [ "stb_truetype" ]
+		},
+		"macos-aarch64": {
+			"linked-libraries": [ "stb_truetype" ]
+		}
+	}
+}

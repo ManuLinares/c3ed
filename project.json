@@ -2,12 +2,22 @@
   "langrev": "1",
   "warnings": [ "no-unused" ],
   "dependency-search-paths": [ "lib" ],
-  "dependencies": [ "raylib6" ],
+  "dependencies": [ "opengl", "stb_truetype" ],
   "authors": [ "Manuel Barrio Linares <mbarriolinares@gmail.com>" ],
   "version": "0.1.0",
-  "sources": [ "src/**" ],
+  "sources": [
+    "src/**",
+    "deps/c3ls/src/analysis/**",
+    "deps/c3ls/src/analyzer/**",
+    "deps/c3ls/src/bindgen/**",
+    "deps/c3ls/src/protocol/**",
+    "deps/c3ls/src/server/**",
+    "deps/c3ls/src/utils/**"
+  ],
+  "test-sources": [ "test/**" ],
   "build-dir": "build",
   "output": "build",
+  "script-dir": ".",
   "targets": {
     "debug": {
       "type": "executable",
@@ -18,26 +28,36 @@
       "type": "executable",
       "name": "c3ed",
       "target": "linux-x64",
-      "opt": "Oz",
+      "opt": "O3",
       "debug-info": "none",
-      "link-args": ["-s", "-Wl,--allow-multiple-definition"],
-      "features": ["FAST"]
+      "link-args": ["-s"]
     },
     "windows": {
       "type": "executable",
       "name": "c3ed",
       "target": "windows-x64",
-      "opt": "Oz",
+      "opt": "O3",
       "debug-info": "none",
-      "features": ["FAST"]
+      "link-args": [ "/subsystem:windows", "/entry:wmainCRTStartup" ]
     },
     "macos": {
       "type": "executable",
       "name": "c3ed",
       "target": "macos-aarch64",
-      "opt": "Oz",
-      "debug-info": "none",
-      "features": ["FAST"]
+      "opt": "O3",
+      "debug-info": "none"
+    },
+    "stb_truetype": {
+      "type": "prepare",
+      "exec": [
+        "mkdir -p build",
+        "clang -c -O2 -DNDEBUG -DSTB_TRUETYPE_IMPLEMENTATION -x c deps/stb_truetype.h --target=x86_64-linux-gnu -fPIC -o build/stb_truetype-linux-x64.o",
+        "llvm-ar rcs lib/stb_truetype.c3l/linux-x64/libstb_truetype.a build/stb_truetype-linux-x64.o",
+        "clang -c -O2 -DNDEBUG -DSTB_TRUETYPE_IMPLEMENTATION -x c deps/stb_truetype.h --target=x86_64-windows-msvc -isystem $HOME/.cache/c3/msvc_sdk/include/crt -isystem $HOME/.cache/c3/msvc_sdk/include/x64/ucrt -o build/stb_truetype-windows-x64.o",
+        "llvm-ar rcs lib/stb_truetype.c3l/windows-x64/stb_truetype.lib build/stb_truetype-windows-x64.o",
+        "clang -c -O2 -DNDEBUG -DSTB_TRUETYPE_IMPLEMENTATION -x c deps/stb_truetype.h --target=arm64-apple-macos11 -isysroot $HOME/.cache/c3/MacOSX.sdk -o build/stb_truetype-macos-aarch64.o",
+        "llvm-ar rcs lib/stb_truetype.c3l/macos-aarch64/libstb_truetype.a build/stb_truetype-macos-aarch64.o"
+      ]
     }
   },
   "cpu": "generic",

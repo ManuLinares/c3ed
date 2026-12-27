@@ -1,0 +1,37 @@
+// Bindings for the glyph rasterizer of stb_truetype 1.28, with its names minus the prefix.
+module stb_truetype;
+import libc;
+
+struct Buf @private
+{
+	char* data;
+	CInt cursor;
+	CInt size;
+}
+
+struct FontInfo
+{
+	void* userdata;
+	char* data;
+	CInt fontstart;
+	CInt num_glyphs;
+	CInt loca, head, glyf, hhea, hmtx, vhea, vmtx, kern, gpos, svg;
+	CInt index_map;
+	CInt index_to_loc_format;
+	Buf cff;
+	Buf charstrings;
+	Buf gsubrs;
+	Buf subrs;
+	Buf fontdicts;
+	Buf fdselect;
+}
+
+<* Keeps pointing into `data`. Returns 0 on failure. *>
+extern fn CInt init_font(FontInfo* info, char* data, CInt offset) @cname("stbtt_InitFont");
+<* Returns 0 if the font lacks the codepoint. *>
+extern fn CInt FontInfo.find_glyph_index(&self, Char32 codepoint) @cname("stbtt_FindGlyphIndex");
+extern fn float FontInfo.scale_for_pixel_height(&self, float pixels) @cname("stbtt_ScaleForPixelHeight");
+extern fn void FontInfo.get_v_metrics(&self, CInt* ascent, CInt* descent, CInt* line_gap) @cname("stbtt_GetFontVMetrics");
+extern fn void FontInfo.get_glyph_h_metrics(&self, CInt glyph, CInt* advance_width, CInt* left_side_bearing) @cname("stbtt_GetGlyphHMetrics");
+extern fn void FontInfo.get_glyph_bitmap_box(&self, CInt glyph, float scale_x, float scale_y, CInt* x0, CInt* y0, CInt* x1, CInt* y1) @cname("stbtt_GetGlyphBitmapBox");
+extern fn void FontInfo.make_glyph_bitmap(&self, char* output, CInt width, CInt height, CInt stride, float scale_x, float scale_y, CInt glyph) @cname("stbtt_MakeGlyphBitmap");

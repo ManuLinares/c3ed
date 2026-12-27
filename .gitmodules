@@ -1,0 +1,4 @@
+[submodule "deps/c3ls"]
+	path = deps/c3ls
+	url = https://github.com/c3lang/c3ls
+	branch = main

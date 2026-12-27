@@ -89,7 +89,7 @@ struct LayoutMetricsConfig
 	int text_padding_x;
 	int text_padding_y;
 	int scrollbar_w;
-	float scrollbar_min_thumb_h;
+	int scrollbar_min_thumb_h;
 	int minimap_margin_right;
 	int minimap_line_h;
 	int minimap_min_thumb_h;
@@ -108,7 +108,6 @@ struct LayoutMetricsConfig
 	int modal_row_h_min;
 	int terminal_min_h;
 	int terminal_default_h;
-	int popup_w;
 	int popup_max_rows;
 	int tab_min_w_gap;
 	int tab_extra_padding;
@@ -122,7 +121,7 @@ const LayoutMetricsConfig LAYOUT_METRICS = {
 	.text_padding_x          = 8,
 	.text_padding_y          = 6,
 	.scrollbar_w             = 10,
-	.scrollbar_min_thumb_h   = 20.0f,
+	.scrollbar_min_thumb_h   = 20,
 	.minimap_margin_right    = 14,
 	.minimap_line_h          = 2,
 	.minimap_min_thumb_h     = 16,
@@ -141,7 +140,6 @@ const LayoutMetricsConfig LAYOUT_METRICS = {
 	.modal_row_h_min         = 24,
 	.terminal_min_h          = 100,
 	.terminal_default_h      = 220,
-	.popup_w                 = 320,
 	.popup_max_rows          = 8,
 	.tab_min_w_gap           = 40,
 	.tab_extra_padding       = 16
@@ -151,20 +149,20 @@ struct TimingConfig
 {
 	float cursor_blink_interval;
 	double double_click_threshold;
-	float double_click_dist_sq;
-	float grep_debounce_interval;
-	float save_msg_duration;
+	int double_click_dist_sq;
+	double grep_debounce_interval;
+	float status_duration;
 	float file_watcher_interval;
 	float page_hold_multiplier;
 	int max_page_speed;
 }
 
 const TimingConfig TIMING = {
-	.cursor_blink_interval = 0.5f,
+	.cursor_blink_interval  = 0.5f,
 	.double_click_threshold = 0.35,
-	.double_click_dist_sq   = 100.0f,
-	.grep_debounce_interval = 0.18f,
-	.save_msg_duration      = 2.0f,
+	.double_click_dist_sq   = 100,
+	.grep_debounce_interval = 0.18,
+	.status_duration        = 2.0f,
 	.file_watcher_interval  = 1.0f,
 	.page_hold_multiplier   = 5.0f,
 	.max_page_speed         = 10
@@ -173,30 +171,24 @@ const TimingConfig TIMING = {
 struct EditorSettings
 {
 	int tab_size;
-	bool use_spaces_for_tab;
 	bool show_indent_guides;
-	bool highlight_matching_brackets;
 	bool show_git_gutter;
 	bool show_minimap;
 	int minimap_width;
 	bool autocomplete_enabled;
 	bool auto_close_brackets;
-	bool format_on_save;
 	bool file_watcher_enabled;
 	float font_scale;
 }
 
 const EditorSettings DEFAULT_SETTINGS = {
 	.tab_size                    = 4,
-	.use_spaces_for_tab          = false,
 	.show_indent_guides          = true,
-	.highlight_matching_brackets = true,
 	.show_git_gutter             = true,
 	.show_minimap                = true,
 	.minimap_width               = 68,
 	.autocomplete_enabled        = true,
 	.auto_close_brackets         = true,
-	.format_on_save              = false,
 	.file_watcher_enabled        = true,
 	.font_scale                  = 1.0f
 };
@@ -206,84 +198,81 @@ Theme theme = DEFAULT_THEME;
 
 enum EditorCommand
 {
-	CMD_NONE,
-	CMD_MOVE_LEFT,
-	CMD_MOVE_RIGHT,
-	CMD_MOVE_UP,
-	CMD_MOVE_DOWN,
-	CMD_MOVE_WORD_LEFT,
-	CMD_MOVE_WORD_RIGHT,
-	CMD_MOVE_LINE_START,
-	CMD_MOVE_LINE_END,
-	CMD_MOVE_FILE_START,
-	CMD_MOVE_FILE_END,
-	CMD_PAGE_UP,
-	CMD_PAGE_DOWN,
-	CMD_JUMP_MATCHING_BRACKET,
-	CMD_ADD_CURSOR_ABOVE,
-	CMD_ADD_CURSOR_BELOW,
-	CMD_ADD_NEXT_OCCURRENCE,
-	CMD_SELECT_ALL,
-	CMD_SELECT_TO_TOP,
-	CMD_SELECT_TO_BOTTOM,
-	CMD_CLEAR_SELECTION,
-	CMD_INSERT_TAB,
-	CMD_INDENT,
-	CMD_OUTDENT,
-	CMD_BACKSPACE,
-	CMD_DELETE,
-	CMD_DELETE_WORD_LEFT,
-	CMD_DELETE_WORD_RIGHT,
-	CMD_ENTER,
-	CMD_DUPLICATE_LINE,
-	CMD_DELETE_LINE,
-	CMD_MOVE_LINE_UP,
-	CMD_MOVE_LINE_DOWN,
-	CMD_TOGGLE_COMMENT,
-	CMD_TO_UPPERCASE,
-	CMD_TO_LOWERCASE,
-	CMD_COPY,
-	CMD_CUT,
-	CMD_PASTE,
-	CMD_UNDO,
-	CMD_REDO,
-	CMD_OPEN_FIND,
-	CMD_OPEN_REPLACE,
-	CMD_FIND_NEXT,
-	CMD_FIND_PREV,
-	CMD_REPLACE_NEXT,
-	CMD_REPLACE_ALL,
-	CMD_TOGGLE_CASE_SENSITIVITY,
-	CMD_OPEN_QUICK_OPEN,
-	CMD_OPEN_GLOBAL_GREP,
-	CMD_OPEN_GOTO_LINE,
-	CMD_OPEN_SYMBOL_OUTLINE,
-	CMD_GOTO_NEXT_SYMBOL,
-	CMD_GOTO_DEFINITION,
-	CMD_TRIGGER_AUTOCOMPLETE,
-	CMD_BUILD_PROJECT,
-	CMD_COMPILE_THIS_FILE,
-	CMD_RUN_PROJECT,
-	CMD_RUN_THIS_FILE,
-	CMD_TOGGLE_TERMINAL,
-	CMD_NEW_TAB,
-	CMD_CLOSE_TAB,
-	CMD_NEXT_TAB,
-	CMD_PREV_TAB,
-	CMD_TAB_1,
-	CMD_TAB_2,
-	CMD_TAB_3,
-	CMD_TAB_4,
-	CMD_TAB_5,
-	CMD_TAB_6,
-	CMD_TAB_7,
-	CMD_TAB_8,
-	CMD_TAB_9,
-	CMD_SAVE_FILE,
-	CMD_SAVE_AS,
-	CMD_QUIT,
-	CMD_ZOOM_IN,
-	CMD_ZOOM_OUT
+	NONE,
+	MOVE_LEFT,
+	MOVE_RIGHT,
+	MOVE_UP,
+	MOVE_DOWN,
+	MOVE_WORD_LEFT,
+	MOVE_WORD_RIGHT,
+	MOVE_LINE_START,
+	MOVE_LINE_END,
+	MOVE_FILE_START,
+	MOVE_FILE_END,
+	PAGE_UP,
+	PAGE_DOWN,
+	JUMP_MATCHING_BRACKET,
+	ADD_CURSOR_ABOVE,
+	ADD_CURSOR_BELOW,
+	ADD_NEXT_OCCURRENCE,
+	SELECT_ALL,
+	SELECT_TO_TOP,
+	SELECT_TO_BOTTOM,
+	CLEAR_SELECTION,
+	INSERT_TAB,
+	OUTDENT,
+	BACKSPACE,
+	DELETE,
+	DELETE_WORD_LEFT,
+	DELETE_WORD_RIGHT,
+	ENTER,
+	DUPLICATE_LINE,
+	DELETE_LINE,
+	MOVE_LINE_UP,
+	MOVE_LINE_DOWN,
+	TOGGLE_COMMENT,
+	FORMAT,
+	TO_UPPERCASE,
+	TO_LOWERCASE,
+	COPY,
+	CUT,
+	PASTE,
+	UNDO,
+	REDO,
+	OPEN_FIND,
+	OPEN_REPLACE,
+	FIND_NEXT,
+	FIND_PREV,
+	OPEN_QUICK_OPEN,
+	OPEN_GLOBAL_GREP,
+	OPEN_GOTO_LINE,
+	OPEN_SYMBOL_OUTLINE,
+	GOTO_NEXT_SYMBOL,
+	GOTO_DEFINITION,
+	TRIGGER_AUTOCOMPLETE,
+	BUILD_PROJECT,
+	COMPILE_THIS_FILE,
+	RUN_PROJECT,
+	RUN_THIS_FILE,
+	TOGGLE_TERMINAL,
+	NEW_TAB,
+	CLOSE_TAB,
+	NEXT_TAB,
+	PREV_TAB,
+	TAB_1,
+	TAB_2,
+	TAB_3,
+	TAB_4,
+	TAB_5,
+	TAB_6,
+	TAB_7,
+	TAB_8,
+	TAB_9,
+	SAVE_FILE,
+	SAVE_AS,
+	QUIT,
+	ZOOM_IN,
+	ZOOM_OUT
 }
 
 bitstruct KeyModifiers : uint
@@ -301,130 +290,126 @@ struct KeyBinding
 }
 
 const KeyBinding[*] KEYBINDINGS = {
-	{ CMD_NEW_TAB, T, { .ctrl } },
-	{ CMD_CLOSE_TAB, W, { .ctrl } },
-	{ CMD_NEXT_TAB, TAB, { .ctrl } },
-	{ CMD_PREV_TAB, TAB, { .ctrl, .shift } },
-	{ CMD_TAB_1, ONE, { .alt } },
-	{ CMD_TAB_2, TWO, { .alt } },
-	{ CMD_TAB_3, THREE, { .alt } },
-	{ CMD_TAB_4, FOUR, { .alt } },
-	{ CMD_TAB_5, FIVE, { .alt } },
-	{ CMD_TAB_6, SIX, { .alt } },
-	{ CMD_TAB_7, SEVEN, { .alt } },
-	{ CMD_TAB_8, EIGHT, { .alt } },
-	{ CMD_TAB_9, NINE, { .alt } },
-	{ CMD_BUILD_PROJECT, B, { .ctrl, .shift } },
-	{ CMD_COMPILE_THIS_FILE, F5, { .ctrl, .shift } },
-	{ CMD_RUN_PROJECT, F5, { } },
-	{ CMD_RUN_THIS_FILE, F5, { .ctrl } },
-	{ CMD_TOGGLE_TERMINAL, GRAVE, { .ctrl } },
-	{ CMD_SAVE_FILE, S, { .ctrl } },
-	{ CMD_SAVE_AS, S, { .ctrl, .shift } },
-	{ CMD_QUIT, Q, { .ctrl } },
-	{ CMD_OPEN_FIND, F, { .ctrl } },
-	{ CMD_OPEN_REPLACE, H, { .ctrl } },
-	{ CMD_TOGGLE_CASE_SENSITIVITY, C, { .alt } },
-	{ CMD_OPEN_GLOBAL_GREP, F, { .ctrl, .shift } },
-	{ CMD_OPEN_QUICK_OPEN, O, { .ctrl } },
-	{ CMD_OPEN_QUICK_OPEN, P, { .ctrl } },
-	{ CMD_OPEN_GOTO_LINE, G, { .ctrl } },
-	{ CMD_GOTO_NEXT_SYMBOL, R, { .ctrl } },
-	{ CMD_OPEN_SYMBOL_OUTLINE, R, { .ctrl, .shift } },
-	{ CMD_FIND_NEXT, F3, { } },
-	{ CMD_FIND_PREV, F3, { .shift } },
-	{ CMD_GOTO_DEFINITION, F1, { } },
-	{ CMD_TRIGGER_AUTOCOMPLETE, SPACE, { .ctrl } },
-	{ CMD_UNDO, Z, { .ctrl } },
-	{ CMD_REDO, Y, { .ctrl } },
-	{ CMD_REDO, Z, { .ctrl, .shift } },
-	{ CMD_COPY, C, { .ctrl } },
-	{ CMD_CUT, X, { .ctrl } },
-	{ CMD_PASTE, V, { .ctrl } },
-	{ CMD_PASTE, INSERT, { .shift } },
-	{ CMD_SELECT_ALL, A, { .ctrl } },
-	{ CMD_ADD_NEXT_OCCURRENCE, D, { .ctrl } },
-	{ CMD_ADD_CURSOR_ABOVE, UP, { .ctrl, .shift } },
-	{ CMD_ADD_CURSOR_BELOW, DOWN, { .ctrl, .shift } },
-	{ CMD_DUPLICATE_LINE, D, { .ctrl, .shift } },
-	{ CMD_DELETE_LINE, K, { .ctrl, .shift } },
-	{ CMD_TOGGLE_COMMENT, SLASH, { .ctrl } },
-	{ CMD_TOGGLE_COMMENT, M, { .ctrl } },
-	{ CMD_TO_LOWERCASE, U, { .ctrl } },
-	{ CMD_TO_UPPERCASE, U, { .ctrl, .shift } },
-	{ CMD_JUMP_MATCHING_BRACKET, B, { .ctrl } },
-	{ CMD_JUMP_MATCHING_BRACKET, BACKSLASH, { .ctrl, .shift } },
-	{ CMD_MOVE_LINE_UP, UP, { .alt } },
-	{ CMD_MOVE_LINE_DOWN, DOWN, { .alt } },
-	{ CMD_SELECT_TO_TOP, HOME, { .ctrl, .shift } },
-	{ CMD_SELECT_TO_BOTTOM, END, { .ctrl, .shift } },
-	{ CMD_MOVE_FILE_START, HOME, { .ctrl } },
-	{ CMD_MOVE_FILE_END, END, { .ctrl } },
-	{ CMD_MOVE_WORD_LEFT, LEFT, { .ctrl } },
-	{ CMD_MOVE_WORD_RIGHT, RIGHT, { .ctrl } },
-	{ CMD_DELETE_WORD_LEFT, BACKSPACE, { .ctrl } },
-	{ CMD_DELETE_WORD_RIGHT, DELETE, { .ctrl } },
-	{ CMD_MOVE_LEFT, LEFT, { } },
-	{ CMD_MOVE_RIGHT, RIGHT, { } },
-	{ CMD_MOVE_UP, UP, { } },
-	{ CMD_MOVE_DOWN, DOWN, { } },
-	{ CMD_MOVE_LINE_START, HOME, { } },
-	{ CMD_MOVE_LINE_END, END, { } },
-	{ CMD_PAGE_UP, PAGE_UP, { } },
-	{ CMD_PAGE_DOWN, PAGE_DOWN, { } },
-	{ CMD_BACKSPACE, BACKSPACE, { } },
-	{ CMD_DELETE, DELETE, { } },
-	{ CMD_ENTER, ENTER, { } },
-	{ CMD_ENTER, KP_ENTER, { } },
-	{ CMD_INSERT_TAB, TAB, { } },
-	{ CMD_OUTDENT, TAB, { .shift } },
-	{ CMD_CLEAR_SELECTION, ESCAPE, { } },
-	{ CMD_ZOOM_IN, EQUAL, { .ctrl } },
-	{ CMD_ZOOM_IN, KP_ADD, { .ctrl } },
-	{ CMD_ZOOM_OUT, MINUS, { .ctrl } },
-	{ CMD_ZOOM_OUT, KP_SUBTRACT, { .ctrl } }
+	{ NEW_TAB, T, { .ctrl } },
+	{ CLOSE_TAB, W, { .ctrl } },
+	{ NEXT_TAB, TAB, { .ctrl } },
+	{ PREV_TAB, TAB, { .ctrl, .shift } },
+	{ TAB_1, NUM1, { .alt } },
+	{ TAB_2, NUM2, { .alt } },
+	{ TAB_3, NUM3, { .alt } },
+	{ TAB_4, NUM4, { .alt } },
+	{ TAB_5, NUM5, { .alt } },
+	{ TAB_6, NUM6, { .alt } },
+	{ TAB_7, NUM7, { .alt } },
+	{ TAB_8, NUM8, { .alt } },
+	{ TAB_9, NUM9, { .alt } },
+	{ BUILD_PROJECT, B, { .ctrl, .shift } },
+	{ COMPILE_THIS_FILE, F5, { .ctrl, .shift } },
+	{ RUN_PROJECT, F5, { } },
+	{ RUN_THIS_FILE, F5, { .ctrl } },
+	{ TOGGLE_TERMINAL, BACKTICK, { .ctrl } },
+	{ SAVE_FILE, S, { .ctrl } },
+	{ SAVE_AS, S, { .ctrl, .shift } },
+	{ QUIT, Q, { .ctrl } },
+	{ OPEN_FIND, F, { .ctrl } },
+	{ OPEN_REPLACE, H, { .ctrl } },
+	{ OPEN_GLOBAL_GREP, F, { .ctrl, .shift } },
+	{ OPEN_QUICK_OPEN, O, { .ctrl } },
+	{ OPEN_QUICK_OPEN, P, { .ctrl } },
+	{ OPEN_GOTO_LINE, G, { .ctrl } },
+	{ GOTO_NEXT_SYMBOL, R, { .ctrl } },
+	{ OPEN_SYMBOL_OUTLINE, R, { .ctrl, .shift } },
+	{ FIND_NEXT, F3, { } },
+	{ FIND_PREV, F3, { .shift } },
+	{ GOTO_DEFINITION, F12, { } },
+	{ TRIGGER_AUTOCOMPLETE, SPACE, { .ctrl } },
+	{ UNDO, Z, { .ctrl } },
+	{ REDO, Y, { .ctrl } },
+	{ REDO, Z, { .ctrl, .shift } },
+	{ COPY, C, { .ctrl } },
+	{ CUT, X, { .ctrl } },
+	{ PASTE, V, { .ctrl } },
+	{ PASTE, INSERT, { .shift } },
+	{ SELECT_ALL, A, { .ctrl } },
+	{ ADD_NEXT_OCCURRENCE, D, { .ctrl } },
+	{ ADD_CURSOR_ABOVE, UP, { .ctrl, .shift } },
+	{ ADD_CURSOR_BELOW, DOWN, { .ctrl, .shift } },
+	{ DUPLICATE_LINE, D, { .ctrl, .shift } },
+	{ DELETE_LINE, K, { .ctrl, .shift } },
+	{ TOGGLE_COMMENT, SLASH, { .ctrl } },
+	{ TOGGLE_COMMENT, M, { .ctrl } },
+	{ FORMAT, I, { .ctrl, .shift } },
+	{ TO_LOWERCASE, U, { .ctrl } },
+	{ TO_UPPERCASE, U, { .ctrl, .shift } },
+	{ JUMP_MATCHING_BRACKET, B, { .ctrl } },
+	{ JUMP_MATCHING_BRACKET, BACK_SLASH, { .ctrl, .shift } },
+	{ MOVE_LINE_UP, UP, { .alt } },
+	{ MOVE_LINE_DOWN, DOWN, { .alt } },
+	{ SELECT_TO_TOP, HOME, { .ctrl, .shift } },
+	{ SELECT_TO_BOTTOM, END, { .ctrl, .shift } },
+	{ MOVE_FILE_START, HOME, { .ctrl } },
+	{ MOVE_FILE_END, END, { .ctrl } },
+	{ MOVE_WORD_LEFT, LEFT, { .ctrl } },
+	{ MOVE_WORD_RIGHT, RIGHT, { .ctrl } },
+	{ DELETE_WORD_LEFT, BACK_SPACE, { .ctrl } },
+	{ DELETE_WORD_RIGHT, DELETE, { .ctrl } },
+	{ MOVE_LEFT, LEFT, { } },
+	{ MOVE_RIGHT, RIGHT, { } },
+	{ MOVE_UP, UP, { } },
+	{ MOVE_DOWN, DOWN, { } },
+	{ MOVE_LINE_START, HOME, { } },
+	{ MOVE_LINE_END, END, { } },
+	{ PAGE_UP, PAGE_UP, { } },
+	{ PAGE_DOWN, PAGE_DOWN, { } },
+	{ BACKSPACE, BACK_SPACE, { } },
+	{ DELETE, DELETE, { } },
+	{ ENTER, ENTER, { } },
+	{ ENTER, PAD_RETURN, { } },
+	{ INSERT_TAB, TAB, { } },
+	{ OUTDENT, TAB, { .shift } },
+	{ CLEAR_SELECTION, ESCAPE, { } },
+	{ ZOOM_IN, EQUAL, { .ctrl } },
+	{ ZOOM_IN, PAD_PLUS, { .ctrl } },
+	{ ZOOM_OUT, MINUS, { .ctrl } },
+	{ ZOOM_OUT, PAD_MINUS, { .ctrl } }
 };
 
-fn EditorCommand resolve_key_command(Key key, KeyModifiers mods)
+fn EditorCommand get_bound_command(Key key, KeyModifiers mods) @private
 {
 	foreach (&binding : KEYBINDINGS)
 	{
-		if (binding.key == key && (uint)binding.mods == (uint)mods)
-		{
-			return binding.command;
-		}
+		if (binding.key == key && binding.mods == mods) return binding.command;
 	}
+	return NONE;
+}
 
-	if (mods.shift)
+<* The command of a key. With Shift, a key without its own binding moves or deletes as it does without. *>
+fn EditorCommand resolve_key_command(Key key, KeyModifiers mods)
+{
+	EditorCommand command = get_bound_command(key, mods);
+	if (command != NONE || !mods.shift) return command;
+
+	mods.shift = false;
+	command = get_bound_command(key, mods);
+	switch (command)
 	{
-		KeyModifiers no_shift = mods;
-		no_shift.shift = false;
-		foreach (&binding : KEYBINDINGS)
-		{
-			if (binding.key == key && (uint)binding.mods == (uint)no_shift)
-			{
-				switch (binding.command)
-				{
-					case CMD_MOVE_LEFT:
-					case CMD_MOVE_RIGHT:
-					case CMD_MOVE_UP:
-					case CMD_MOVE_DOWN:
-					case CMD_MOVE_WORD_LEFT:
-					case CMD_MOVE_WORD_RIGHT:
-					case CMD_MOVE_LINE_START:
-					case CMD_MOVE_LINE_END:
-					case CMD_PAGE_UP:
-					case CMD_PAGE_DOWN:
-					case CMD_DELETE_WORD_LEFT:
-					case CMD_DELETE_WORD_RIGHT:
-					case CMD_BACKSPACE:
-					case CMD_DELETE:
-					case CMD_ENTER:
-						return binding.command;
-					default: break;
-				}
-			}
-		}
+		case MOVE_LEFT:
+		case MOVE_RIGHT:
+		case MOVE_UP:
+		case MOVE_DOWN:
+		case MOVE_WORD_LEFT:
+		case MOVE_WORD_RIGHT:
+		case MOVE_LINE_START:
+		case MOVE_LINE_END:
+		case PAGE_UP:
+		case PAGE_DOWN:
+		case DELETE_WORD_LEFT:
+		case DELETE_WORD_RIGHT:
+		case BACKSPACE:
+		case DELETE:
+		case ENTER:
+			return command;
+		default:
+			return NONE;
 	}
-	return CMD_NONE;
 }
