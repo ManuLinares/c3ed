@@ -393,22 +393,22 @@ fn void render_modal(Editor* ed, int screen_w, int height, LayoutMetrics* lm)
 	int modal_h     = (int)mrect.height;
 	int input_box_h = math::max(config::LAYOUT_METRICS.modal_input_box_h_min, lm.char_height + config::LAYOUT_METRICS.modal_input_box_padding);
 
-	gfx::draw_rect(modal_x - 4, modal_y - 4, modal_w + 8, modal_h + 8, config::theme.gutter_border);
-	gfx::draw_rect(modal_x, modal_y, modal_w, modal_h, config::theme.header_bg);
+	platform::draw_rect(modal_x - 4, modal_y - 4, modal_w + 8, modal_h + 8, config::theme.gutter_border);
+	platform::draw_rect(modal_x, modal_y, modal_w, modal_h, config::theme.header_bg);
 
 	int prompt_y = modal_y + config::LAYOUT_METRICS.modal_padding_y;
 
 	if (ed.modal.kind == FIND || ed.modal.kind == REPLACE)
 	{
 		Rect toggle_rect = ed.get_case_toggle_rect(lm, screen_w, height);
-		Vec2 mouse_v = gfx::get_mouse_pos();
+		Vec2 mouse_v = platform::get_mouse_pos();
 		bool is_hover = mouse_v.x >= toggle_rect.x && mouse_v.x <= toggle_rect.x + toggle_rect.width
 			&& mouse_v.y >= toggle_rect.y && mouse_v.y <= toggle_rect.y + toggle_rect.height;
 
 		if (is_hover)
 		{
-			gfx::draw_rect((int)toggle_rect.x, (int)toggle_rect.y, (int)toggle_rect.width, (int)toggle_rect.height, config::theme.selection_bg);
-			gfx::draw_rect_lines((int)toggle_rect.x, (int)toggle_rect.y, (int)toggle_rect.width, (int)toggle_rect.height, config::theme.accent_blue);
+			platform::draw_rect((int)toggle_rect.x, (int)toggle_rect.y, (int)toggle_rect.width, (int)toggle_rect.height, config::theme.selection_bg);
+			platform::draw_rect_lines((int)toggle_rect.x, (int)toggle_rect.y, (int)toggle_rect.width, (int)toggle_rect.height, config::theme.accent_blue);
 		}
 	}
 
@@ -416,7 +416,7 @@ fn void render_modal(Editor* ed, int screen_w, int height, LayoutMetrics* lm)
 
 	if (ed.modal.kind == CONFIRM_EXIT || ed.modal.kind == CONFIRM_CLOSE_TAB || ed.modal.kind == CONFIRM_DISK_RELOAD)
 	{
-		Vec2 mouse_v = gfx::get_mouse_pos();
+		Vec2 mouse_v = platform::get_mouse_pos();
 
 		int btn_w = (modal_w - 32 - 24) / 3;
 		int btn_h = input_box_h;
@@ -430,18 +430,18 @@ fn void render_modal(Editor* ed, int screen_w, int height, LayoutMetrics* lm)
 		bool hover2 = mouse_v.x >= (float)btn2_x && mouse_v.x < (float)(btn2_x + btn_w) && mouse_v.y >= (float)btn_y && mouse_v.y < (float)(btn_y + btn_h);
 		bool hover3 = mouse_v.x >= (float)btn3_x && mouse_v.x < (float)(btn3_x + btn_w) && mouse_v.y >= (float)btn_y && mouse_v.y < (float)(btn_y + btn_h);
 
-		gfx::draw_rect(btn1_x, btn_y, btn_w, btn_h, hover1 ? config::theme.accent_green : config::theme.bg);
-		gfx::draw_rect_lines(btn1_x, btn_y, btn_w, btn_h, config::theme.accent_green);
+		platform::draw_rect(btn1_x, btn_y, btn_w, btn_h, hover1 ? config::theme.accent_green : config::theme.bg);
+		platform::draw_rect_lines(btn1_x, btn_y, btn_w, btn_h, config::theme.accent_green);
 		String b1_str = "[Y] Yes";
 		font::draw_text(b1_str, btn1_x + (btn_w - (int)b1_str.len * lm.char_width) / 2, btn_y + (btn_h - lm.char_height) / 2, lm.font_scale, hover1 ? config::theme.bg : config::theme.accent_green);
 
-		gfx::draw_rect(btn2_x, btn_y, btn_w, btn_h, hover2 ? config::theme.accent_red : config::theme.bg);
-		gfx::draw_rect_lines(btn2_x, btn_y, btn_w, btn_h, hover2 ? config::theme.accent_red : config::theme.gutter_border);
+		platform::draw_rect(btn2_x, btn_y, btn_w, btn_h, hover2 ? config::theme.accent_red : config::theme.bg);
+		platform::draw_rect_lines(btn2_x, btn_y, btn_w, btn_h, hover2 ? config::theme.accent_red : config::theme.gutter_border);
 		String b2_str = "[N] No";
 		font::draw_text(b2_str, btn2_x + (btn_w - (int)b2_str.len * lm.char_width) / 2, btn_y + (btn_h - lm.char_height) / 2, lm.font_scale, hover2 ? config::theme.bg : config::theme.accent_red);
 
-		gfx::draw_rect(btn3_x, btn_y, btn_w, btn_h, hover3 ? config::theme.selection_bg : config::theme.bg);
-		gfx::draw_rect_lines(btn3_x, btn_y, btn_w, btn_h, hover3 ? config::theme.accent_blue : config::theme.gutter_border);
+		platform::draw_rect(btn3_x, btn_y, btn_w, btn_h, hover3 ? config::theme.selection_bg : config::theme.bg);
+		platform::draw_rect_lines(btn3_x, btn_y, btn_w, btn_h, hover3 ? config::theme.accent_blue : config::theme.gutter_border);
 		String b3_str = "[Esc] Cancel";
 		font::draw_text(b3_str, btn3_x + (btn_w - (int)b3_str.len * lm.char_width) / 2, btn_y + (btn_h - lm.char_height) / 2, lm.font_scale, hover3 ? config::theme.text_bright : config::theme.text_muted);
 	}
@@ -455,11 +455,11 @@ fn void render_modal(Editor* ed, int screen_w, int height, LayoutMetrics* lm)
 		ed.modal.input.ensure_cursor_visible(max_vis_chars);
 		ed.modal.replace_input.ensure_cursor_visible(max_vis_chars);
 
-		gfx::draw_rect(modal_x + 16, input1_y, input_w, input_box_h, config::theme.bg);
+		platform::draw_rect(modal_x + 16, input1_y, input_w, input_box_h, config::theme.bg);
 		Color border1_col = (ed.modal.focus_field == 0) ? config::theme.accent_blue : config::theme.gutter_border;
-		gfx::draw_rect_lines(modal_x + 16, input1_y, input_w, input_box_h, border1_col);
+		platform::draw_rect_lines(modal_x + 16, input1_y, input_w, input_box_h, border1_col);
 
-		gfx::begin_scissor(modal_x + 18, input1_y, input_w - 4, input_box_h);
+		platform::begin_scissor(modal_x + 18, input1_y, input_w - 4, input_box_h);
 		int text_draw1_y = input1_y + (input_box_h - lm.char_height) / 2;
 		int text_draw1_x = modal_x + 24 - ed.modal.input.scroll_col * lm.char_width;
 		font::draw_text(ed.modal.input.view(), text_draw1_x, text_draw1_y, lm.font_scale, config::theme.text_bright);
@@ -467,15 +467,15 @@ fn void render_modal(Editor* ed, int screen_w, int height, LayoutMetrics* lm)
 		{
 			int cursor_col = (int)conv::utf8_codepoints(ed.modal.input.view()[:ed.modal.input.cursor_pos]);
 			int cur_x = modal_x + 24 + (cursor_col - ed.modal.input.scroll_col) * lm.char_width;
-			gfx::draw_rect(cur_x, text_draw1_y, 2, lm.char_height, config::theme.cursor);
+			platform::draw_rect(cur_x, text_draw1_y, 2, lm.char_height, config::theme.cursor);
 		}
-		gfx::end_scissor();
+		platform::end_scissor();
 
-		gfx::draw_rect(modal_x + 16, input2_y, input_w, input_box_h, config::theme.bg);
+		platform::draw_rect(modal_x + 16, input2_y, input_w, input_box_h, config::theme.bg);
 		Color border2_col = (ed.modal.focus_field == 1) ? config::theme.accent_blue : config::theme.gutter_border;
-		gfx::draw_rect_lines(modal_x + 16, input2_y, input_w, input_box_h, border2_col);
+		platform::draw_rect_lines(modal_x + 16, input2_y, input_w, input_box_h, border2_col);
 
-		gfx::begin_scissor(modal_x + 18, input2_y, input_w - 4, input_box_h);
+		platform::begin_scissor(modal_x + 18, input2_y, input_w - 4, input_box_h);
 		int text_draw2_y = input2_y + (input_box_h - lm.char_height) / 2;
 		int text_draw2_x = modal_x + 24 - ed.modal.replace_input.scroll_col * lm.char_width;
 		font::draw_text(ed.modal.replace_input.view(), text_draw2_x, text_draw2_y, lm.font_scale, config::theme.text_bright);
@@ -483,9 +483,9 @@ fn void render_modal(Editor* ed, int screen_w, int height, LayoutMetrics* lm)
 		{
 			int cursor_col = (int)conv::utf8_codepoints(ed.modal.replace_input.view()[:ed.modal.replace_input.cursor_pos]);
 			int cur_x = modal_x + 24 + (cursor_col - ed.modal.replace_input.scroll_col) * lm.char_width;
-			gfx::draw_rect(cur_x, text_draw2_y, 2, lm.char_height, config::theme.cursor);
+			platform::draw_rect(cur_x, text_draw2_y, 2, lm.char_height, config::theme.cursor);
 		}
-		gfx::end_scissor();
+		platform::end_scissor();
 	}
 	else
 	{
@@ -495,10 +495,10 @@ fn void render_modal(Editor* ed, int screen_w, int height, LayoutMetrics* lm)
 
 		ed.modal.input.ensure_cursor_visible(max_vis_chars);
 
-		gfx::draw_rect(modal_x + 16, input_y, input_w, input_box_h, config::theme.bg);
-		gfx::draw_rect_lines(modal_x + 16, input_y, input_w, input_box_h, config::theme.gutter_border);
+		platform::draw_rect(modal_x + 16, input_y, input_w, input_box_h, config::theme.bg);
+		platform::draw_rect_lines(modal_x + 16, input_y, input_w, input_box_h, config::theme.gutter_border);
 
-		gfx::begin_scissor(modal_x + 18, input_y, input_w - 4, input_box_h);
+		platform::begin_scissor(modal_x + 18, input_y, input_w - 4, input_box_h);
 		int text_draw_y = input_y + (input_box_h - lm.char_height) / 2;
 		int text_draw_x = modal_x + 24 - ed.modal.input.scroll_col * lm.char_width;
 		font::draw_text(ed.modal.input.view(), text_draw_x, text_draw_y, lm.font_scale, config::theme.text_bright);
@@ -507,9 +507,9 @@ fn void render_modal(Editor* ed, int screen_w, int height, LayoutMetrics* lm)
 		{
 			int cursor_col = (int)conv::utf8_codepoints(ed.modal.input.view()[:ed.modal.input.cursor_pos]);
 			int cur_x = modal_x + 24 + (cursor_col - ed.modal.input.scroll_col) * lm.char_width;
-			gfx::draw_rect(cur_x, text_draw_y, 2, lm.char_height, config::theme.cursor);
+			platform::draw_rect(cur_x, text_draw_y, 2, lm.char_height, config::theme.cursor);
 		}
-		gfx::end_scissor();
+		platform::end_scissor();
 
 		if (ed.modal.kind == QUICK_OPEN || ed.modal.kind == GLOBAL_GREP || ed.modal.kind == SYMBOL_OUTLINE)
 		{
@@ -519,9 +519,9 @@ fn void render_modal(Editor* ed, int screen_w, int height, LayoutMetrics* lm)
 			int max_rows = math::max(1, list_h / row_h);
 			ed.modal.picker.clamp_view(max_rows);
 
-			gfx::draw_rect(modal_x + config::LAYOUT_METRICS.modal_padding_x, list_y, input_w, list_h, config::theme.bg);
-			gfx::draw_rect_lines(modal_x + config::LAYOUT_METRICS.modal_padding_x, list_y, input_w, list_h, config::theme.gutter_border);
-			gfx::begin_scissor(modal_x + config::LAYOUT_METRICS.modal_padding_x, list_y, input_w, list_h);
+			platform::draw_rect(modal_x + config::LAYOUT_METRICS.modal_padding_x, list_y, input_w, list_h, config::theme.bg);
+			platform::draw_rect_lines(modal_x + config::LAYOUT_METRICS.modal_padding_x, list_y, input_w, list_h, config::theme.gutter_border);
+			platform::begin_scissor(modal_x + config::LAYOUT_METRICS.modal_padding_x, list_y, input_w, list_h);
 
 			for (int r = 0; r < max_rows; r++)
 			{
@@ -531,7 +531,7 @@ fn void render_modal(Editor* ed, int screen_w, int height, LayoutMetrics* lm)
 				bool is_selected = (idx == ed.modal.picker.selected_index);
 				if (is_selected)
 				{
-					gfx::draw_rect(modal_x + 18, ry - 1, input_w - 4, row_h - 2, config::theme.selection_bg);
+					platform::draw_rect(modal_x + 18, ry - 1, input_w - 4, row_h - 2, config::theme.selection_bg);
 				}
 
 				PickerItem item = ed.modal.picker.items[(sz)idx];
@@ -549,7 +549,7 @@ fn void render_modal(Editor* ed, int screen_w, int height, LayoutMetrics* lm)
 					font::draw_text(item.label, modal_x + 24, draw_text_y, lm.font_scale, text_col);
 				}
 			}
-			gfx::end_scissor();
+			platform::end_scissor();
 		}
 	}
 }
@@ -566,12 +566,12 @@ fn void render(Editor* ed, int screen_w, int height, LayoutMetrics* lm)
 	Tab* tab = ed.active_tab();
 	Document* doc = &tab.doc;
 
-	gfx::begin_frame();
-	gfx::clear_background(config::theme.bg);
+	platform::begin_frame();
+	platform::clear_background(config::theme.bg);
 
 	// Tab Bar
-	gfx::draw_rect(0, 0, screen_w, lm.tab_bar_height, config::theme.tab_bg);
-	gfx::draw_rect(0, lm.tab_bar_height - 1, screen_w, 1, config::theme.tab_border);
+	platform::draw_rect(0, 0, screen_w, lm.tab_bar_height, config::theme.tab_bg);
+	platform::draw_rect(0, lm.tab_bar_height - 1, screen_w, 1, config::theme.tab_border);
 
 	int tab_x       = 0;
 	int tab_h       = lm.tab_bar_height;
@@ -596,12 +596,12 @@ fn void render(Editor* ed, int screen_w, int height, LayoutMetrics* lm)
 		if (tab_w <= close_box_w + 10) break;
 
 		Color bg_col = is_active ? config::theme.tab_active_bg : config::theme.tab_bg;
-		gfx::draw_rect(tab_x, 0, tab_w, tab_h, bg_col);
-		gfx::draw_rect(tab_x + tab_w - 1, 0, 1, tab_h, config::theme.tab_border);
+		platform::draw_rect(tab_x, 0, tab_w, tab_h, bg_col);
+		platform::draw_rect(tab_x + tab_w - 1, 0, 1, tab_h, config::theme.tab_border);
 
 		if (is_active)
 		{
-			gfx::draw_rect(tab_x, 0, tab_w, 2, config::theme.accent_blue);
+			platform::draw_rect(tab_x, 0, tab_w, 2, config::theme.accent_blue);
 		}
 
 		Color txt_col = is_active ? config::theme.text_bright : config::theme.text_muted;
@@ -610,9 +610,9 @@ fn void render(Editor* ed, int screen_w, int height, LayoutMetrics* lm)
 		int label_w = tab_w - close_box_w - 8;
 		if (label_w > 0)
 		{
-			gfx::begin_scissor(tab_x + 8, 0, label_w, tab_h);
+			platform::begin_scissor(tab_x + 8, 0, label_w, tab_h);
 			font::draw_text(tab_title, tab_x + 8, txt_y, lm.font_scale, txt_col);
-			gfx::end_scissor();
+			platform::end_scissor();
 		}
 
 		int close_x   = tab_x + tab_w - close_box_w;
@@ -623,8 +623,8 @@ fn void render(Editor* ed, int screen_w, int height, LayoutMetrics* lm)
 	}
 
 	// Gutter and Git Diffs
-	gfx::draw_rect(0, lm.tab_bar_height, lm.gutter_width - config::LAYOUT_METRICS.gutter_border_w, lm.editor_h, config::theme.gutter_bg);
-	gfx::draw_rect(lm.gutter_width - config::LAYOUT_METRICS.gutter_border_w, lm.tab_bar_height, config::LAYOUT_METRICS.gutter_border_w, lm.editor_h, config::theme.gutter_border);
+	platform::draw_rect(0, lm.tab_bar_height, lm.gutter_width - config::LAYOUT_METRICS.gutter_border_w, lm.editor_h, config::theme.gutter_bg);
+	platform::draw_rect(lm.gutter_width - config::LAYOUT_METRICS.gutter_border_w, lm.tab_bar_height, config::LAYOUT_METRICS.gutter_border_w, lm.editor_h, config::theme.gutter_border);
 
 	Cursor* primary = doc.primary_cursor();
 	LineCol cur_lc  = doc.get_line_col(primary.pos);
@@ -645,11 +645,11 @@ fn void render(Editor* ed, int screen_w, int height, LayoutMetrics* lm)
 			switch (st)
 			{
 				case ADDED:
-					gfx::draw_rect(gx, gy, 3, lm.line_height, config::theme.git_added);
+					platform::draw_rect(gx, gy, 3, lm.line_height, config::theme.git_added);
 				case MODIFIED:
-					gfx::draw_rect(gx, gy, 3, lm.line_height, config::theme.git_modified);
+					platform::draw_rect(gx, gy, 3, lm.line_height, config::theme.git_modified);
 				case DELETED:
-					gfx::draw_triangle(
+					platform::draw_triangle(
 						{ (float)gx, (float)gy },
 						{ (float)gx, (float)gy + 6.0f },
 						{ (float)(gx + 5), (float)gy + 3.0f },
@@ -668,7 +668,7 @@ fn void render(Editor* ed, int screen_w, int height, LayoutMetrics* lm)
 	}
 
 	// Editor Text Canvas
-	gfx::begin_scissor(lm.text_start_x, lm.text_start_y, lm.editor_w, lm.editor_h - 12);
+	platform::begin_scissor(lm.text_start_x, lm.text_start_y, lm.editor_w, lm.editor_h - 12);
 
 	foreach (&cur : doc.cursors)
 	{
@@ -676,7 +676,7 @@ fn void render(Editor* ed, int screen_w, int height, LayoutMetrics* lm)
 		if (active_rel_line >= 0 && active_rel_line < lm.visible_lines)
 		{
 			int hl_y = lm.text_start_y + active_rel_line * lm.line_height;
-			gfx::draw_rect(lm.text_start_x - 8, hl_y, lm.editor_w + 8, lm.line_height, config::theme.line_highlight);
+			platform::draw_rect(lm.text_start_x - 8, hl_y, lm.editor_w + 8, lm.line_height, config::theme.line_highlight);
 		}
 	}
 
@@ -739,7 +739,7 @@ fn void render(Editor* ed, int screen_w, int height, LayoutMetrics* lm)
 								int sy_end   = lm.text_start_y + (bot_l - tab.scroll_line) * lm.line_height;
 								bool is_active_scope = (cline >= l && cline <= l_close);
 								Color scol = is_active_scope ? config::theme.indent_guide_active : config::theme.indent_guide;
-								gfx::draw_line(sx, sy_start, sx, sy_end, scol);
+								platform::draw_line(sx, sy_start, sx, sy_end, scol);
 							}
 						}
 					}
@@ -843,17 +843,17 @@ fn void render(Editor* ed, int screen_w, int height, LayoutMetrics* lm)
 					{
 						if (is_selected)
 						{
-							gfx::draw_rect(px, py, tab_w, lm.line_height, config::theme.selection_bg);
+							platform::draw_rect(px, py, tab_w, lm.line_height, config::theme.selection_bg);
 						}
 						else if (is_search_match)
 						{
 							Color match_bg     = { 250, 204, 21, 95 };
 							Color match_border = { 250, 204, 21, 200 };
-							gfx::draw_rect(px, py, tab_w, lm.line_height, match_bg);
-							gfx::draw_line(px, py, px + tab_w, py, match_border);
-							gfx::draw_line(px, py + lm.line_height - 1, px + tab_w, py + lm.line_height - 1, match_border);
-							if (is_match_start) gfx::draw_line(px, py, px, py + lm.line_height, match_border);
-							if (is_match_end)   gfx::draw_line(px + tab_w - 1, py, px + tab_w - 1, py + lm.line_height, match_border);
+							platform::draw_rect(px, py, tab_w, lm.line_height, match_bg);
+							platform::draw_line(px, py, px + tab_w, py, match_border);
+							platform::draw_line(px, py + lm.line_height - 1, px + tab_w, py + lm.line_height - 1, match_border);
+							if (is_match_start) platform::draw_line(px, py, px, py + lm.line_height, match_border);
+							if (is_match_end)   platform::draw_line(px + tab_w - 1, py, px + tab_w - 1, py + lm.line_height, match_border);
 						}
 						else
 						{
@@ -874,19 +874,19 @@ fn void render(Editor* ed, int screen_w, int height, LayoutMetrics* lm)
 					{
 						if (is_selected)
 						{
-							gfx::draw_rect(px, py, lm.char_width, lm.line_height, config::theme.selection_bg);
+							platform::draw_rect(px, py, lm.char_width, lm.line_height, config::theme.selection_bg);
 							font::draw_char(codepoint, px, py, lm.font_scale, config::theme.text_bright);
 						}
 						else if (is_search_match)
 						{
 							Color match_bg     = { 250, 204, 21, 95 };
 							Color match_border = { 250, 204, 21, 200 };
-							gfx::draw_rect(px, py, lm.char_width, lm.line_height, match_bg);
-							gfx::draw_line(px, py, px + lm.char_width, py, match_border);
-							gfx::draw_line(px, py + lm.line_height - 1, px + lm.char_width, py + lm.line_height - 1, match_border);
+							platform::draw_rect(px, py, lm.char_width, lm.line_height, match_bg);
+							platform::draw_line(px, py, px + lm.char_width, py, match_border);
+							platform::draw_line(px, py + lm.line_height - 1, px + lm.char_width, py + lm.line_height - 1, match_border);
 
-							if (is_match_start) gfx::draw_line(px, py, px, py + lm.line_height, match_border);
-							if (is_match_end)   gfx::draw_line(px + lm.char_width - 1, py, px + lm.char_width - 1, py + lm.line_height, match_border);
+							if (is_match_start) platform::draw_line(px, py, px, py + lm.line_height, match_border);
+							if (is_match_end)   platform::draw_line(px + lm.char_width - 1, py, px + lm.char_width - 1, py + lm.line_height, match_border);
 							font::draw_char(codepoint, px, py, lm.font_scale, config::theme.text_bright);
 						}
 						else
@@ -915,7 +915,7 @@ fn void render(Editor* ed, int screen_w, int height, LayoutMetrics* lm)
 				int px = lm.text_start_x + (cur_col - tab.scroll_col) * lm.char_width;
 				if (px >= lm.text_start_x && px < screen_w)
 				{
-					gfx::draw_rect(px, py, lm.char_width, lm.line_height, config::theme.selection_bg);
+					platform::draw_rect(px, py, lm.char_width, lm.line_height, config::theme.selection_bg);
 				}
 			}
 		}
@@ -935,8 +935,8 @@ fn void render(Editor* ed, int screen_w, int height, LayoutMetrics* lm)
 
 				for (int wx = sx; wx < sx + 30; wx += 4)
 				{
-					gfx::draw_line(wx, sy, wx + 2, sy - 2, scol);
-					gfx::draw_line(wx + 2, sy - 2, wx + 4, sy, scol);
+					platform::draw_line(wx, sy, wx + 2, sy - 2, scol);
+					platform::draw_line(wx + 2, sy - 2, wx + 4, sy, scol);
 				}
 			}
 		}
@@ -955,19 +955,19 @@ fn void render(Editor* ed, int screen_w, int height, LayoutMetrics* lm)
 			{
 				int cx = lm.text_start_x + (cur_c - tab.scroll_col) * lm.char_width;
 				int cy = lm.text_start_y + active_rel_l * lm.line_height;
-				gfx::draw_rect(cx, cy, 2, lm.line_height, config::theme.cursor);
+				platform::draw_rect(cx, cy, 2, lm.line_height, config::theme.cursor);
 			}
 		}
 	}
 
-	gfx::end_scissor();
+	platform::end_scissor();
 
 	// Minimap
 	if (config::settings.show_minimap && lm.minimap_w > 0)
 	{
 		int mm_y = lm.tab_bar_height;
 		int mm_h = lm.editor_h;
-		gfx::draw_rect(lm.minimap_x, mm_y, lm.minimap_w, mm_h, config::theme.minimap_bg);
+		platform::draw_rect(lm.minimap_x, mm_y, lm.minimap_w, mm_h, config::theme.minimap_bg);
 
 		int total_doc_lines = doc.get_total_lines();
 		int mm_line_h = config::LAYOUT_METRICS.minimap_line_h;
@@ -984,7 +984,7 @@ fn void render(Editor* ed, int screen_w, int height, LayoutMetrics* lm)
 		int mm_start_l = mm_scroll_y / mm_line_h;
 		int mm_end_l   = math::min(total_doc_lines, mm_start_l + (mm_h / mm_line_h) + 1);
 
-		gfx::begin_scissor(lm.minimap_x, mm_y, lm.minimap_w, mm_h);
+		platform::begin_scissor(lm.minimap_x, mm_y, lm.minimap_w, mm_h);
 
 		for (int l = mm_start_l; l < mm_end_l; l++)
 		{
@@ -997,11 +997,11 @@ fn void render(Editor* ed, int screen_w, int height, LayoutMetrics* lm)
 				switch (st)
 				{
 					case ADDED:
-						gfx::draw_rect(lm.minimap_x, my, 3, mm_line_h, config::theme.git_added);
+						platform::draw_rect(lm.minimap_x, my, 3, mm_line_h, config::theme.git_added);
 					case MODIFIED:
-						gfx::draw_rect(lm.minimap_x, my, 3, mm_line_h, config::theme.git_modified);
+						platform::draw_rect(lm.minimap_x, my, 3, mm_line_h, config::theme.git_modified);
 					case DELETED:
-						gfx::draw_rect(lm.minimap_x, my, 5, 2, config::theme.git_deleted);
+						platform::draw_rect(lm.minimap_x, my, 5, 2, config::theme.git_deleted);
 					default: break;
 				}
 			}
@@ -1011,7 +1011,7 @@ fn void render(Editor* ed, int screen_w, int height, LayoutMetrics* lm)
 			int line_len = (int)math::min((sz)lm.minimap_w - 6, (le - ls) / 2);
 			if (line_len > 0)
 			{
-				gfx::draw_rect(lm.minimap_x + 4, my, line_len, mm_line_h, config::theme.text_muted);
+				platform::draw_rect(lm.minimap_x + 4, my, line_len, mm_line_h, config::theme.text_muted);
 			}
 		}
 
@@ -1020,7 +1020,7 @@ fn void render(Editor* ed, int screen_w, int height, LayoutMetrics* lm)
 			int my = mm_y + match_l * mm_line_h - mm_scroll_y;
 			if (my >= mm_y && my < mm_y + mm_h)
 			{
-				gfx::draw_rect(lm.minimap_x, my, lm.minimap_w, 2, config::theme.accent_yellow);
+				platform::draw_rect(lm.minimap_x, my, lm.minimap_w, 2, config::theme.accent_yellow);
 			}
 		}
 
@@ -1028,10 +1028,10 @@ fn void render(Editor* ed, int screen_w, int height, LayoutMetrics* lm)
 		int vp_h = math::max(config::LAYOUT_METRICS.minimap_min_thumb_h, lm.visible_lines * mm_line_h);
 		vp_y = math::clamp(vp_y, mm_y, mm_y + mm_h - vp_h);
 
-		gfx::draw_rect(lm.minimap_x, vp_y, lm.minimap_w, vp_h, config::theme.minimap_viewport);
-		gfx::draw_rect_lines(lm.minimap_x, vp_y, lm.minimap_w, vp_h, config::theme.accent_blue);
+		platform::draw_rect(lm.minimap_x, vp_y, lm.minimap_w, vp_h, config::theme.minimap_viewport);
+		platform::draw_rect_lines(lm.minimap_x, vp_y, lm.minimap_w, vp_h, config::theme.accent_blue);
 
-		gfx::end_scissor();
+		platform::end_scissor();
 	}
 
 	// Scrollbar
@@ -1046,9 +1046,9 @@ fn void render(Editor* ed, int screen_w, int height, LayoutMetrics* lm)
 		float scrollable_h = (float)sb_h - thumb_h;
 		float thumb_y      = (float)sb_y + (scrollable_h * (float)tab.scroll_line / max_scroll);
 
-		gfx::draw_rect(sb_x, sb_y, sb_w, sb_h, config::theme.header_bg);
+		platform::draw_rect(sb_x, sb_y, sb_w, sb_h, config::theme.header_bg);
 		Color thumb_col = ed.scrollbar_dragging ? config::theme.scrollbar_act : config::theme.scrollbar;
-		gfx::draw_rect(sb_x + 1, (int)thumb_y, sb_w - 2, (int)thumb_h, thumb_col);
+		platform::draw_rect(sb_x + 1, (int)thumb_y, sb_w - 2, (int)thumb_h, thumb_col);
 
 		if (config::settings.show_git_gutter)
 		{
@@ -1058,14 +1058,14 @@ fn void render(Editor* ed, int screen_w, int height, LayoutMetrics* lm)
 				Color gcol = (hunk.status == ADDED)
 					? config::theme.git_added
 					: ((hunk.status == DELETED) ? config::theme.git_deleted : config::theme.git_modified);
-				gfx::draw_rect(sb_x, tick_y, sb_w, 2, gcol);
+				platform::draw_rect(sb_x, tick_y, sb_w, 2, gcol);
 			}
 		}
 
 		foreach (match_l : ed.modal.cached_match_lines)
 		{
 			int tick_y = sb_y + (int)(((float)match_l / (float)doc.get_total_lines()) * (float)sb_h);
-			gfx::draw_rect(sb_x, tick_y, sb_w, 2, config::theme.accent_yellow);
+			platform::draw_rect(sb_x, tick_y, sb_w, 2, config::theme.accent_yellow);
 		}
 
 		foreach (&d : ed.workspace.diagnostics.items)
@@ -1074,7 +1074,7 @@ fn void render(Editor* ed, int screen_w, int height, LayoutMetrics* lm)
 			{
 				int tick_y = sb_y + (int)(((float)d.line / (float)doc.get_total_lines()) * (float)sb_h);
 				Color tcol = (d.severity == ERROR) ? config::theme.accent_red : config::theme.accent_yellow;
-				gfx::draw_rect(sb_x, tick_y, sb_w, 2, tcol);
+				platform::draw_rect(sb_x, tick_y, sb_w, 2, tcol);
 			}
 		}
 	}
@@ -1093,8 +1093,8 @@ fn void render(Editor* ed, int screen_w, int height, LayoutMetrics* lm)
 		if (pop_x + pop_w > screen_w - 20) pop_x = screen_w - pop_w - 20;
 		if (pop_y + pop_h > height - lm.footer_height) pop_y = pop_y - pop_h - lm.line_height;
 
-		gfx::draw_rect(pop_x - 2, pop_y - 2, pop_w + 4, pop_h + 4, config::theme.popup_border);
-		gfx::draw_rect(pop_x, pop_y, pop_w, pop_h, config::theme.popup_bg);
+		platform::draw_rect(pop_x - 2, pop_y - 2, pop_w + 4, pop_h + 4, config::theme.popup_border);
+		platform::draw_rect(pop_x, pop_y, pop_w, pop_h, config::theme.popup_bg);
 
 		for (int r = 0; r < pop_rows; r++)
 		{
@@ -1106,7 +1106,7 @@ fn void render(Editor* ed, int screen_w, int height, LayoutMetrics* lm)
 
 			if (item_idx == ed.autocomplete.selected_index)
 			{
-				gfx::draw_rect(pop_x + 2, ry, pop_w - 4, row_h, config::theme.popup_selected);
+				platform::draw_rect(pop_x + 2, ry, pop_w - 4, row_h, config::theme.popup_selected);
 			}
 
 			String kind_tag = "[v]";
@@ -1137,12 +1137,12 @@ fn void render(Editor* ed, int screen_w, int height, LayoutMetrics* lm)
 		int ty = (int)lm.terminal_rect.y;
 		int th = lm.terminal_height;
 
-		gfx::draw_rect(0, ty, screen_w, th, config::theme.panel_bg);
-		gfx::draw_rect(0, ty, screen_w, 2, config::theme.accent_blue);
+		platform::draw_rect(0, ty, screen_w, th, config::theme.panel_bg);
+		platform::draw_rect(0, ty, screen_w, 2, config::theme.accent_blue);
 
 		font::draw_text("[BUILD & RUN OUTPUT] (Ctrl+~ to toggle | Click+Drag to Copy)", 12, ty + 6, lm.font_scale, config::theme.accent_blue);
 
-		gfx::begin_scissor(12, ty + lm.line_height + 4, screen_w - 24, th - lm.line_height - 8);
+		platform::begin_scissor(12, ty + lm.line_height + 4, screen_w - 24, th - lm.line_height - 8);
 		int max_term_lines = (th - lm.line_height - 8) / lm.line_height;
 		int total_tlines   = (int)ed.terminal.lines.len();
 		int start_idx      = math::clamp(ed.terminal.scroll_line - max_term_lines + 1, 0, math::max(0, total_tlines - max_term_lines));
@@ -1162,7 +1162,7 @@ fn void render(Editor* ed, int screen_w, int height, LayoutMetrics* lm)
 					int e_col = (idx == e_line) ? math::max(ed.terminal.sel_start_col, ed.terminal.sel_end_col) : (int)line_text.len;
 					int hl_x  = 14 + s_col * lm.char_width;
 					int hl_w  = math::max(1, (e_col - s_col)) * lm.char_width;
-					gfx::draw_rect(hl_x, row_y, hl_w, lm.line_height, config::theme.selection_bg);
+					platform::draw_rect(hl_x, row_y, hl_w, lm.line_height, config::theme.selection_bg);
 				}
 			}
 
@@ -1177,7 +1177,7 @@ fn void render(Editor* ed, int screen_w, int height, LayoutMetrics* lm)
 			}
 			font::draw_text(line_text, 14, row_y, lm.font_scale, tcol);
 		}
-		gfx::end_scissor();
+		platform::end_scissor();
 	}
 
 	// Modals
@@ -1188,7 +1188,7 @@ fn void render(Editor* ed, int screen_w, int height, LayoutMetrics* lm)
 
 	int footer_y      = (int)lm.footer_rect.y;
 	int footer_text_y = footer_y + (lm.footer_height - lm.char_height) / 2;
-	gfx::draw_rect(0, footer_y, screen_w, lm.footer_height, config::theme.footer_bg);
+	platform::draw_rect(0, footer_y, screen_w, lm.footer_height, config::theme.footer_bg);
 
 	String file_disp = doc.filepath.len > 0 ? doc.filepath : "untitled.c3";
 	String mod_str   = doc.is_modified ? " [+]" : "";
@@ -1228,5 +1228,5 @@ fn void render(Editor* ed, int screen_w, int height, LayoutMetrics* lm)
 	int right_w = (int)right_str.len * lm.char_width;
 	font::draw_text(right_str, screen_w - right_w - 12, footer_text_y, lm.font_scale, config::theme.header_muted);
 
-	gfx::end_frame();
+	platform::end_frame();
 }

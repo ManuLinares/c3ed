@@ -1368,7 +1368,7 @@ fn bool Editor.handle_edit_command(&self, EditorCommand cmd)
 			}
 			if (tmp.len() > 0)
 			{
-				gfx::set_clipboard(tmp.str_view());
+				platform::set_clipboard(tmp.str_view());
 			}
 			return false;
 
@@ -1385,13 +1385,13 @@ fn bool Editor.handle_edit_command(&self, EditorCommand cmd)
 			}
 			if (tmp.len() > 0)
 			{
-				gfx::set_clipboard(tmp.str_view());
+				platform::set_clipboard(tmp.str_view());
 			}
 			doc.delete_selection();
 			return true;
 
 		case CMD_PASTE:
-			String? clip_opt = gfx::get_clipboard(tmem);
+			String? clip_opt = platform::get_clipboard(tmem);
 			if (try clip = clip_opt)
 			{
 				doc.@mutate_cursors(; cur, delta)

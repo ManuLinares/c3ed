@@ -4,7 +4,7 @@ import std;
 Editor editor;
 String current_workspace = ".";
 
-fn bool key_pressed_or_repeat(Key key) => gfx::is_key_pressed(key) || gfx::is_key_repeat(key);
+fn bool key_pressed_or_repeat(Key key) => platform::is_key_pressed(key) || platform::is_key_repeat(key);
 
 macro void @handle_list_picker_keys(#picker, int visible_rows)
 {
@@ -19,12 +19,12 @@ macro void @handle_list_picker_keys(#picker, int visible_rows)
 		#picker.page_down();
 		editor.reset_cursor_blink();
 	}
-	if (key_pressed_or_repeat(UP) || (editor.modifiers.ctrl && (gfx::is_key_pressed(P) || gfx::is_key_pressed(K))))
+	if (key_pressed_or_repeat(UP) || (editor.modifiers.ctrl && (platform::is_key_pressed(P) || platform::is_key_pressed(K))))
 	{
 		#picker.select_prev();
 		editor.reset_cursor_blink();
 	}
-	if (key_pressed_or_repeat(DOWN) || (editor.modifiers.ctrl && (gfx::is_key_pressed(N) || gfx::is_key_pressed(J))))
+	if (key_pressed_or_repeat(DOWN) || (editor.modifiers.ctrl && (platform::is_key_pressed(N) || platform::is_key_pressed(J))))
 	{
 		#picker.select_next();
 		editor.reset_cursor_blink();
@@ -49,9 +49,9 @@ fn void update_editor_events(LayoutMetrics* lm, float dt, int screen_w, int heig
 	Document* doc = &tab.doc;
 
 	editor.modifiers = {
-		.shift = gfx::is_key_down(LEFT_SHIFT) || gfx::is_key_down(RIGHT_SHIFT),
-		.ctrl  = gfx::is_key_down(LEFT_CONTROL) || gfx::is_key_down(RIGHT_CONTROL),
-		.alt   = gfx::is_key_down(LEFT_ALT) || gfx::is_key_down(RIGHT_ALT)
+		.shift = platform::is_key_down(LEFT_SHIFT) || platform::is_key_down(RIGHT_SHIFT),
+		.ctrl  = platform::is_key_down(LEFT_CONTROL) || platform::is_key_down(RIGHT_CONTROL),
+		.alt   = platform::is_key_down(LEFT_ALT) || platform::is_key_down(RIGHT_ALT)
 	};
 
 	editor.blink_timer += dt;
@@ -68,7 +68,7 @@ fn void update_editor_events(LayoutMetrics* lm, float dt, int screen_w, int heig
 
 	if (editor.modal.kind != NONE)
 	{
-		if (gfx::is_key_pressed(ESCAPE))
+		if (platform::is_key_pressed(ESCAPE))
 		{
 			editor.confirm_cancel_action();
 			return;
@@ -85,9 +85,9 @@ fn void update_editor_events(LayoutMetrics* lm, float dt, int screen_w, int heig
 		int row_h        = math::max(config::LAYOUT_METRICS.modal_row_h_min, lm.line_height);
 		int visible_rows = math::max(1, list_h / row_h);
 
-		if (gfx::is_mouse_pressed(LEFT))
+		if (platform::is_mouse_pressed(LEFT))
 		{
-			Vec2 mouse_v = gfx::get_mouse_pos();
+			Vec2 mouse_v = platform::get_mouse_pos();
 
 			if (mouse_v.x < mrect.x - 4.0f || mouse_v.x > mrect.x + mrect.width + 4.0f
 				|| mouse_v.y < mrect.y - 4.0f || mouse_v.y > mrect.y + mrect.height + 4.0f)
@@ -191,7 +191,7 @@ fn void update_editor_events(LayoutMetrics* lm, float dt, int screen_w, int heig
 			}
 		}
 
-		float modal_wheel = gfx::get_mouse_wheel();
+		float modal_wheel = platform::get_mouse_wheel();
 		if (modal_wheel != 0.0f)
 		{
 			if (editor.modal.kind == QUICK_OPEN || editor.modal.kind == GLOBAL_GREP || editor.modal.kind == SYMBOL_OUTLINE)
@@ -207,7 +207,7 @@ fn void update_editor_events(LayoutMetrics* lm, float dt, int screen_w, int heig
 
 		if (editor.modal.kind == FIND || editor.modal.kind == REPLACE)
 		{
-			if (editor.modifiers.alt && gfx::is_key_pressed(C))
+			if (editor.modifiers.alt && platform::is_key_pressed(C))
 			{
 				editor.modal.search_case_sensitive = !editor.modal.search_case_sensitive;
 				editor.modal.update_cached_search_matches(doc);
@@ -223,11 +223,11 @@ fn void update_editor_events(LayoutMetrics* lm, float dt, int screen_w, int heig
 			case CONFIRM_CLOSE_TAB:
 			case CONFIRM_EXIT:
 			case CONFIRM_DISK_RELOAD:
-				if (gfx::is_key_pressed(Y)) editor.confirm_save_action();
-				if (gfx::is_key_pressed(N)) editor.confirm_discard_action();
+				if (platform::is_key_pressed(Y)) editor.confirm_save_action();
+				if (platform::is_key_pressed(N)) editor.confirm_discard_action();
 
 			case GOTO_LINE:
-				if (gfx::is_key_pressed(ENTER) || gfx::is_key_pressed(KP_ENTER))
+				if (platform::is_key_pressed(ENTER) || platform::is_key_pressed(KP_ENTER))
 				{
 					int target         = string::to_integer{int}(editor.modal.input.view()) ?? 1;
 					BytePos target_pos = doc.get_pos_from_line_col(
@@ -243,7 +243,7 @@ fn void update_editor_events(LayoutMetrics* lm, float dt, int screen_w, int heig
 			case FIND:
 				if (key_pressed_or_repeat(DOWN)) editor.modal.find_next(doc, false, tab, lm.visible_lines, lm.visible_cols);
 				if (key_pressed_or_repeat(UP))   editor.modal.find_next(doc, true, tab, lm.visible_lines, lm.visible_cols);
-				if (gfx::is_key_pressed(ENTER) || gfx::is_key_pressed(KP_ENTER) || gfx::is_key_pressed(F3))
+				if (platform::is_key_pressed(ENTER) || platform::is_key_pressed(KP_ENTER) || platform::is_key_pressed(F3))
 				{
 					editor.modal.find_next(doc, editor.modifiers.shift, tab, lm.visible_lines, lm.visible_cols);
 				}
@@ -251,14 +251,14 @@ fn void update_editor_events(LayoutMetrics* lm, float dt, int screen_w, int heig
 			case REPLACE:
 				switch
 				{
-					case gfx::is_key_pressed(TAB) || key_pressed_or_repeat(UP) || key_pressed_or_repeat(DOWN):
+					case platform::is_key_pressed(TAB) || key_pressed_or_repeat(UP) || key_pressed_or_repeat(DOWN):
 						editor.modal.focus_field = 1 - editor.modal.focus_field;
 						editor.reset_cursor_blink();
-					case gfx::is_key_pressed(ENTER) || gfx::is_key_pressed(KP_ENTER):
+					case platform::is_key_pressed(ENTER) || platform::is_key_pressed(KP_ENTER):
 						(editor.modifiers.ctrl || editor.modifiers.alt)
 							? editor.modal.replace_all(doc, tab, lm.visible_lines, lm.visible_cols)
 							: editor.modal.replace_next(doc, tab, lm.visible_lines, lm.visible_cols);
-					case gfx::is_key_pressed(F3):
+					case platform::is_key_pressed(F3):
 						editor.modal.find_next(doc, editor.modifiers.shift, tab, lm.visible_lines, lm.visible_cols);
 				}
 
@@ -266,7 +266,7 @@ fn void update_editor_events(LayoutMetrics* lm, float dt, int screen_w, int heig
 			case GLOBAL_GREP:
 			case SYMBOL_OUTLINE:
 				@handle_list_picker_keys(editor.modal.picker, visible_rows);
-				if (gfx::is_key_pressed(ENTER) || gfx::is_key_pressed(KP_ENTER))
+				if (platform::is_key_pressed(ENTER) || platform::is_key_pressed(KP_ENTER))
 				{
 					if (editor.modal.picker.items.len() > 0)
 					{
@@ -300,7 +300,7 @@ fn void update_editor_events(LayoutMetrics* lm, float dt, int screen_w, int heig
 				}
 
 			case SAVE_AS:
-				if (gfx::is_key_pressed(ENTER) || gfx::is_key_pressed(KP_ENTER))
+				if (platform::is_key_pressed(ENTER) || platform::is_key_pressed(KP_ENTER))
 				{
 					String target_file = resolve_path_string(editor.modal.input.view(), tmem);
 					if (target_file.len > 0)
@@ -363,24 +363,24 @@ fn void update_editor_events(LayoutMetrics* lm, float dt, int screen_w, int heig
 			}
 			editor.reset_cursor_blink();
 		}
-		if (gfx::is_key_pressed(HOME))
+		if (platform::is_key_pressed(HOME))
 		{
 			active_input.cursor_pos = 0;
 			editor.reset_cursor_blink();
 		}
-		if (gfx::is_key_pressed(END))
+		if (platform::is_key_pressed(END))
 		{
 			active_input.cursor_pos = active_input.length;
 			editor.reset_cursor_blink();
 		}
 
 		bool input_modified = false;
-		bool is_paste_event = (editor.modifiers.ctrl  && gfx::is_key_pressed(V))
-			               || (editor.modifiers.shift && gfx::is_key_pressed(INSERT));
+		bool is_paste_event = (editor.modifiers.ctrl  && platform::is_key_pressed(V))
+			               || (editor.modifiers.shift && platform::is_key_pressed(INSERT));
 
 		if (is_paste_event)
 		{
-			String? clip_opt = gfx::get_clipboard(tmem);
+			String? clip_opt = platform::get_clipboard(tmem);
 			if (try clip = clip_opt)
 			{
 				String sanitized = clip.trim("\r\n");
@@ -401,14 +401,14 @@ fn void update_editor_events(LayoutMetrics* lm, float dt, int screen_w, int heig
 		}
 		if (key_pressed_or_repeat(DELETE) && active_input.delete()) input_modified = true;
 
-		int char_code = gfx::get_char_pressed();
+		int char_code = platform::get_char_pressed();
 		while (char_code > 0)
 		{
 			if (char_code >= 32 && (!editor.modifiers.ctrl || editor.modifiers.alt))
 			{
 				if (active_input.insert_codepoint((Char32)char_code)) input_modified = true;
 			}
-			char_code = gfx::get_char_pressed();
+			char_code = platform::get_char_pressed();
 		}
 
 		if (input_modified)
@@ -443,7 +443,7 @@ fn void update_editor_events(LayoutMetrics* lm, float dt, int screen_w, int heig
 
 	if (editor.autocomplete.is_active)
 	{
-		if (gfx::is_key_pressed(ESCAPE))
+		if (platform::is_key_pressed(ESCAPE))
 		{
 			editor.autocomplete.is_active = false;
 			return;
@@ -461,7 +461,7 @@ fn void update_editor_events(LayoutMetrics* lm, float dt, int screen_w, int heig
 			}
 			return;
 		}
-		if (gfx::is_key_pressed(TAB) || gfx::is_key_pressed(ENTER) || gfx::is_key_pressed(KP_ENTER))
+		if (platform::is_key_pressed(TAB) || platform::is_key_pressed(ENTER) || platform::is_key_pressed(KP_ENTER))
 		{
 			if (editor.autocomplete.items.len() > 0)
 			{
@@ -482,10 +482,10 @@ fn void update_editor_events(LayoutMetrics* lm, float dt, int screen_w, int heig
 		}
 	}
 
-	Vec2 mouse_pos = gfx::get_mouse_pos();
+	Vec2 mouse_pos = platform::get_mouse_pos();
 	int tot_lines  = doc.get_total_lines();
 
-	if (!gfx::is_mouse_down(LEFT))
+	if (!platform::is_mouse_down(LEFT))
 	{
 		if (editor.terminal.selecting)
 		{
@@ -495,7 +495,7 @@ fn void update_editor_events(LayoutMetrics* lm, float dt, int screen_w, int heig
 				String? sel_text = editor.terminal.extract_selection(tmem);
 				if (try t = sel_text)
 				{
-					gfx::set_clipboard(t);
+					platform::set_clipboard(t);
 				}
 			}
 		}
@@ -508,7 +508,7 @@ fn void update_editor_events(LayoutMetrics* lm, float dt, int screen_w, int heig
 
 	switch
 	{
-		case gfx::is_mouse_pressed(LEFT):
+		case platform::is_mouse_pressed(LEFT):
 			if (editor.terminal.is_open && lm.terminal_height > 0)
 			{
 				int ty = (int)lm.terminal_rect.y;
@@ -636,7 +636,7 @@ fn void update_editor_events(LayoutMetrics* lm, float dt, int screen_w, int heig
 			editor.scrollbar_dragging = false;
 			editor.minimap_dragging = false;
 			editor.mouse_down = true;
-			double now = gfx::get_time();
+			double now = platform::get_time();
 
 			int rel_y = (int)(mouse_pos.y - (float)lm.text_start_y);
 			int line  = rel_y / lm.line_height + tab.scroll_line;
@@ -702,7 +702,7 @@ fn void update_editor_events(LayoutMetrics* lm, float dt, int screen_w, int heig
 			}
 			editor.reset_cursor_blink();
 
-		case editor.terminal.selecting && gfx::is_mouse_down(LEFT):
+		case editor.terminal.selecting && platform::is_mouse_down(LEFT):
 			if (editor.terminal.is_open && lm.terminal_height > 0)
 			{
 				int ty = (int)lm.terminal_rect.y;
@@ -718,7 +718,7 @@ fn void update_editor_events(LayoutMetrics* lm, float dt, int screen_w, int heig
 				editor.terminal.sel_end_col = drag_col;
 			}
 
-		case editor.scrollbar_dragging && gfx::is_mouse_down(LEFT):
+		case editor.scrollbar_dragging && platform::is_mouse_down(LEFT):
 			if (tot_lines > lm.visible_lines)
 			{
 				float max_scroll   = (float)(tot_lines - lm.visible_lines);
@@ -731,7 +731,7 @@ fn void update_editor_events(LayoutMetrics* lm, float dt, int screen_w, int heig
 				editor.reset_cursor_blink();
 			}
 
-		case editor.minimap_dragging && gfx::is_mouse_down(LEFT):
+		case editor.minimap_dragging && platform::is_mouse_down(LEFT):
 			if (tot_lines > lm.visible_lines)
 			{
 				float mm_y = lm.minimap_rect.y;
@@ -743,7 +743,7 @@ fn void update_editor_events(LayoutMetrics* lm, float dt, int screen_w, int heig
 				editor.reset_cursor_blink();
 			}
 
-		case editor.mouse_down && gfx::is_mouse_down(LEFT):
+		case editor.mouse_down && platform::is_mouse_down(LEFT):
 			int rel_y = (int)(mouse_pos.y - (float)lm.text_start_y);
 			int line  = rel_y / lm.line_height + tab.scroll_line;
 			int rel_x = (int)(mouse_pos.x - (float)lm.text_start_x + (float)lm.char_width * 0.5f);
@@ -791,7 +791,7 @@ fn void update_editor_events(LayoutMetrics* lm, float dt, int screen_w, int heig
 			cur_p.target_col = doc.get_col(cur_p.pos);
 			editor.reset_cursor_blink();
 
-		case gfx::is_mouse_released(LEFT):
+		case platform::is_mouse_released(LEFT):
 			if (editor.terminal.selecting)
 			{
 				editor.terminal.selecting = false;
@@ -800,7 +800,7 @@ fn void update_editor_events(LayoutMetrics* lm, float dt, int screen_w, int heig
 					String? sel_text = editor.terminal.extract_selection(tmem);
 					if (try t = sel_text)
 					{
-						gfx::set_clipboard(t);
+						platform::set_clipboard(t);
 					}
 				}
 			}
@@ -811,7 +811,7 @@ fn void update_editor_events(LayoutMetrics* lm, float dt, int screen_w, int heig
 			editor.minimap_dragging = false;
 	}
 
-	float wheel = gfx::get_mouse_wheel();
+	float wheel = platform::get_mouse_wheel();
 	if (wheel != 0.0f)
 	{
 		if (editor.terminal.is_open && lm.terminal_height > 0)
@@ -839,7 +839,7 @@ fn void update_editor_events(LayoutMetrics* lm, float dt, int screen_w, int heig
 		editor.reset_cursor_blink();
 	}
 
-	bool page_held = gfx::is_key_down(PAGE_UP) || gfx::is_key_down(PAGE_DOWN);
+	bool page_held = platform::is_key_down(PAGE_UP) || platform::is_key_down(PAGE_DOWN);
 	editor.page_hold_timer = page_held ? editor.page_hold_timer + dt : 0.0f;
 
 	for (int k = 32; k < 349; k++)
@@ -869,7 +869,7 @@ fn void update_editor_events(LayoutMetrics* lm, float dt, int screen_w, int heig
 					case editor.modifiers.alt && (key == UP || key == DOWN || key == C):
 						is_triggered = key_pressed_or_repeat(key);
 					default:
-						is_triggered = gfx::is_key_pressed(key);
+						is_triggered = platform::is_key_pressed(key);
 				}
 		}
 		if (is_triggered)
@@ -879,7 +879,7 @@ fn void update_editor_events(LayoutMetrics* lm, float dt, int screen_w, int heig
 		}
 	}
 
-	int cp = gfx::get_char_pressed();
+	int cp = platform::get_char_pressed();
 	while (cp > 0)
 	{
 		if (cp >= 32 && (!editor.modifiers.ctrl || editor.modifiers.alt))
@@ -935,16 +935,16 @@ fn void update_editor_events(LayoutMetrics* lm, float dt, int screen_w, int heig
 				}
 			}
 		}
-		cp = gfx::get_char_pressed();
+		cp = platform::get_char_pressed();
 	}
 }
 
 fn void update_draw_frame() => @pool()
 {
 	font::init_font_texture();
-	float dt     = gfx::get_frame_time();
-	int screen_w = gfx::get_screen_width();
-	int height   = gfx::get_screen_height();
+	float dt     = platform::get_frame_time();
+	int screen_w = platform::get_screen_width();
+	int height   = platform::get_screen_height();
 	if (screen_w <= 0) screen_w = 1600;
 	if (height <= 0) height = 900;
 
@@ -1073,14 +1073,14 @@ fn int main(String[] args)
 		}
 	}
 
-	gfx::init_window(1024, 600, "C3 Text Editor");
+	platform::init_window(1024, 600, "C3 Text Editor");
 
 	$if env::WASM:
 		emscripten_set_main_loop(&update_draw_frame, 60, 1);
 	$else
 		while (!editor.should_exit)
 		{
-			if (gfx::should_close())
+			if (platform::should_close())
 			{
 				bool any_modified = false;
 				foreach (&t : editor.tabs)
@@ -1106,7 +1106,7 @@ fn int main(String[] args)
 
 		editor.save_session(current_workspace);
 		editor.free();
-		gfx::close_window();
+		platform::close_window();
 	$endif
 
 	return 0;

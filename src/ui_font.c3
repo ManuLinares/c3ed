@@ -450,7 +450,7 @@ fn void cleanup_font()
 fn void draw_char(Char32 c, int px, int py, float scale, Color tint)
 {
 	if (c == ' ' || c == '\r' || c == '\n') return;
-	RLColor rl_tint = gfx::to_rl_color(tint);
+	RLColor rl_tint = platform::to_rl_color(tint);
 
 	if (ttf_loaded)
 	{

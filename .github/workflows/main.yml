@@ -16,7 +16,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup C3 Compiler
         uses: ManuLinares/setup-c3@main
@@ -69,7 +69,7 @@ jobs:
 
       # 4. Upload CI Artifacts
       - name: Upload Build Artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: c3ed-binaries
           path: dist_release/

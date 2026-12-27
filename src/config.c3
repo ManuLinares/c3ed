@@ -1,5 +1,5 @@
 module c3ed::config;
-import std, c3ed::gfx;
+import std, c3ed::platform;
 
 alias Color = char[<4>];
 

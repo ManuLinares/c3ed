@@ -1,5 +1,8 @@
-module c3ed::gfx;
+module c3ed::platform;
 import std, raylib6, c3ed::config;
+
+<* Skips joystick probing and silences raylib logs *>
+$featdef FAST;
 
 // --- Fast Window Initialization Stubs for Linux/POSIX ---
 // Bypasses GLFW's slow `/dev/input/event*` joystick probing on startup

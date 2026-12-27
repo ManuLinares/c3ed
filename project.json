@@ -6,7 +6,6 @@
   "authors": [ "Manuel Barrio Linares <mbarriolinares@gmail.com>" ],
   "version": "0.1.0",
   "sources": [ "src/**" ],
-  "test-sources": [ "test/**" ],
   "build-dir": "build",
   "output": "build",
   "targets": {

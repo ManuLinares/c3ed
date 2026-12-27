@@ -88,7 +88,7 @@ _go to def should be F12 but I must recompile raylib to prevent F12 take a scree
 ```text
 src/
 - config.c3         // Theme, colors, editor settings
-- gfx.c3            // Platform/Graphics abstraction layer (wraps Raylib)
+- platform.c3       // Platform/Graphics abstraction layer (wraps Raylib)
 - piecetable.c3     // Piece table data structure, undo stack, fast search
 - syntax.c3         // Tokenizer, lexer, line state machine
 - document.c3       // Document model, cursors, Tab viewport, text actions
