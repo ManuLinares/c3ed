@@ -1,6 +1,39 @@
-# c3ed
+<a href="https://c3-lang.org">
+  <img src="https://c3-lang.org/assets/logo.svg" align="right" height="100" />
+</a>
+
+### c3ed
 
 text editor and micro-IDE for C3
+
+<p align="center">
+  <img src="docs/preview.gif" alt="c3ed preview" width="800">
+</p>
+
+## Press `F1` for the shortcuts.
+
+<details>
+<summary>Features</summary>
+
+**Tour**
+
+<img src="docs/tour.gif" alt="Tour" width="800">
+
+**Write and run**
+
+<img src="docs/run.gif" alt="Write and run" width="800">
+
+**Navigate and rename**
+
+<img src="docs/navigate.gif" alt="Navigate and rename" width="800">
+
+**Edit**
+
+<img src="docs/edit.gif" alt="Edit" width="800">
+
+</details>
+
+## Build
 
 ```bash
 git clone --recursive https://github.com/ManuLinares/c3ed && cd c3ed
@@ -22,87 +55,8 @@ C3 completion, diagnostics, hover, signatures and navigation come from [c3ls](ht
 git submodule update --remote deps/c3ls
 ```
 
----
-
-## Shortcuts
-
-### Navigation & Cursors
-|  |  |
-| :--- | :--- |
-| `F1` or `Ctrl + Shift + P` | Search and run every shortcut |
-| `Arrows`, `Home`, `End` | Move cursor |
-| `Ctrl + Left` / `Right` | Word jump |
-| `PageUp` / `PageDown` | Page jump |
-| `Ctrl + Home` / `End` | Top / bottom of file |
-| `Shift + Navigation` | Extend selection |
-| `Ctrl + Shift + Home` / `End` | Select to top / bottom |
-| `Ctrl + A` | Select all |
-| `Ctrl + Shift + Up` / `Down` | Multi-cursor column |
-| `Ctrl + D` | Select next occurrence |
-| `Ctrl + B` or `Ctrl + Shift + \` | Jump matching bracket `()`, `[]`, `{}` |
-| `Ctrl + G` | Go to line |
-
-### Editing
-|  |  |
-| :--- | :--- |
-| `Tab` / `Shift + Tab` | Indent / outdent |
-| `Tab` | Accept suggestion, next placeholder |
-| `Ctrl + /` or `Ctrl + M` | Toggle comment `//` |
-| `Ctrl + Shift + I` | Format file or selection |
-| `Ctrl + Shift + D` | Duplicate line |
-| `Ctrl + Shift + K` | Delete line |
-| `Alt + Up` / `Down` | Move line up / down |
-| `Ctrl + Backspace` / `Del` | Delete word left / right |
-| `Ctrl + Shift + U` / `Ctrl + U` | Uppercase / lowercase |
-| `Ctrl + Z` / `Ctrl + Y` | Undo / redo |
-| `Ctrl + C` / `Ctrl + X` / `Ctrl + V` | Copy / cut / paste |
-
-### Search & Workspace
-|  |  |
-| :--- | :--- |
-| `Ctrl + O` / `Ctrl + P` | Quick file open & path navigator |
-| `Ctrl + Shift + F` | Fuzzy project search |
-| `Ctrl + F` | Find in file |
-| `Ctrl + H` | Find & replace |
-| `F3` / `Shift + F3` | Next / previous match |
-| `Alt + C` | Toggle case sensitivity |
-| `Ctrl + R` | Jump next symbol |
-| `Ctrl + Shift + R` | Document symbol outline |
-
-### Tabs & File
-|  |  |
-| :--- | :--- |
-| `Ctrl + T` | New tab |
-| `Ctrl + W` / `Middle click` | Close tab |
-| `Ctrl + Tab` / `Ctrl + Shift + Tab` | Next / previous tab |
-| `Alt + 1` .. `Alt + 9` | Switch to tab N |
-| `Ctrl + S` / `Ctrl + Shift + S` | Save / save as |
-| `Ctrl + Q` | Quit |
-
-### Tools & Build
-|  |  |
-| :--- | :--- |
-| `Ctrl + Shift + B` | `c3c build` |
-| `F5` | `c3c run` |
-| `Ctrl + F5` | `c3c compile-run <file>` |
-| `Ctrl + Shift + F5` | `c3c compile <file>` |
-| `F12` | Go to definition |
-| `Shift + F12` | Find references |
-| `F4` / `Shift + F4` | Next / previous reference |
-| `F2` | Rename |
-| `Ctrl + Alt + -` or `Alt + Left` | Go back to where the cursor was |
-| `Ctrl + Shift + -` or `Alt + Right` | Go forward |
-| `Ctrl + Space` | Trigger autocomplete |
-| `Ctrl + ~` | Toggle build terminal panel |
-| `Ctrl + Shift + M` | Toggle problems panel |
-| `F8` / `Shift + F8` | Next / previous problem |
-| `Click` in the panel | Open the file of an error |
-| `Drag` the top of the panel | Resize it |
-| `Ctrl + +` / `Ctrl + -` / `Ctrl + Wheel` | Font zoom |
-
----
-
-### File Overview
+<details>
+<summary>File overview</summary>
 
 ```text
 src/
@@ -135,3 +89,5 @@ src/
   - platform.c3         // Window, input, clipboard (std::gfx)
   - platform_draw.c3    // Shapes and glyph atlas (OpenGL)
 ```
+
+</details>
