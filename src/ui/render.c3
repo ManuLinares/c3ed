@@ -129,11 +129,12 @@ struct LayoutMetrics
 	IntRect terminal_rect;
 	<* Where its first line starts. *>
 	GfxPoint terminal_text;
+	IntRect panel_scrollbar_rect;
 }
 
 fn int LayoutMetrics.get_text_width(&self, String text) => (int)conv::utf8_codepoints(text) * self.char_width;
 
-fn LayoutMetrics compute_layout(GfxSize screen, float font_scale, int total_lines, bool terminal_open)
+fn LayoutMetrics compute_layout(GfxSize screen, float font_scale, int total_lines, int panel_height)
 {
 	const CONFIG = config::LAYOUT_METRICS;
 	font::ensure_font_scale(font_scale);
@@ -143,9 +144,12 @@ fn LayoutMetrics compute_layout(GfxSize screen, float font_scale, int total_line
 
 	int tab_bar_height = char_height + 2 * max(4, (int)math::round(6 * font_scale));
 	int footer_height = char_height + 2 * max(4, (int)math::round(5 * font_scale));
-	int terminal_height = terminal_open ? min(CONFIG.terminal_default_h, max(CONFIG.terminal_min_h, screen.y / 2)) : 0;
+	int panel_room = screen.y - tab_bar_height - footer_height - CONFIG.terminal_min_h;
+	int terminal_height = min(panel_height, max(CONFIG.terminal_min_h, panel_room));
+	int terminal_rows = max(1, (terminal_height - line_height - 12) / line_height);
 
 	int terminal_y = screen.y - footer_height - terminal_height;
+	int terminal_text_y = terminal_y + line_height + 8;
 
 	int digits = CONFIG.gutter_min_digits;
 	for (int rest = total_lines / 10_000; rest > 0; rest /= 10) digits++;
@@ -174,12 +178,13 @@ fn LayoutMetrics compute_layout(GfxSize screen, float font_scale, int total_line
 		.editor_h = editor_h,
 		.visible_lines = max(1, text_height / line_height),
 		.visible_cols = max(1, (editor_w - CONFIG.text_padding_x) / char_width),
-		.terminal_rows = max(1, (terminal_height - line_height - 8) / line_height),
+		.terminal_rows = terminal_rows,
 		.editor_rect = { text_start_x, text_start_y, editor_w, text_height },
 		.scrollbar_rect = { screen.x - CONFIG.scrollbar_w - 2, tab_bar_height, CONFIG.scrollbar_w, editor_h },
 		.minimap_rect = { screen.x - minimap_w - CONFIG.minimap_margin_right, tab_bar_height, minimap_w, editor_h },
 		.terminal_rect = { 0, terminal_y, screen.x, terminal_height },
-		.terminal_text = { 14, terminal_y + line_height + 8 }
+		.terminal_text = { 14, terminal_text_y },
+		.panel_scrollbar_rect = { screen.x - CONFIG.scrollbar_w - 2, terminal_text_y, CONFIG.scrollbar_w, terminal_rows * line_height }
 	};
 }
 
@@ -204,7 +209,6 @@ fn IntRect grow(IntRect box, int margin)
 	return { box.x - margin, box.y - margin, box.width + 2 * margin, box.height + 2 * margin };
 }
 
-<* Draws a box with a frame around it. *>
 fn void draw_panel(IntRect box, Color frame_color, Color fill, int frame) @local
 {
 	platform::draw_rect(...grow(box, frame).v, frame_color);
@@ -249,7 +253,7 @@ fn void draw_input(TextInputWidget* input, IntRect box, LayoutMetrics* lm, Color
 const int MESSAGE_GAP @local = 4;
 const char MESSAGE_ALPHA @local = 170;
 
-fn Color get_severity_color(DiagnosticSeverity severity) @local
+fn Color get_severity_color(DiagnosticSeverity severity)
 {
 	switch (severity)
 	{
@@ -306,14 +310,18 @@ fn InfoBox wrap_info(PopupText content, int max_cols, LayoutMetrics* lm) @local
 	return box;
 }
 
-<* `highlight` is a part of the text. *>
-fn void InfoBox.draw(&self, int x, int y, LayoutMetrics* lm, String highlight = "")
+<*
+ `highlight` is a part of the text.
+
+ @param [&inout] box
+*>
+fn void draw_info_box(InfoBox* box, int x, int y, LayoutMetrics* lm, String highlight = "")
 {
-	draw_panel({ x, y, self.width, self.height }, config::theme.popup_border, config::theme.popup_bg, frame: 1);
-	foreach (int i, row : self.rows)
+	draw_panel({ x, y, box.width, box.height }, config::theme.popup_border, config::theme.popup_bg, frame: 1);
+	foreach (int idx, row : box.rows)
 	{
-		int row_y = y + INFO_PADDING + i * lm.line_height;
-		TokenType[] row_tokens = self.content.tokens[row.ptr - self.content.text.ptr:row.len];
+		int row_y = y + INFO_PADDING + idx * lm.line_height;
+		TokenType[] row_tokens = box.content.tokens[row.ptr - box.content.text.ptr:row.len];
 		int run_x = x + INFO_PADDING;
 		for (sz start = 0, sz end = 0; start < row.len; start = end)
 		{
@@ -338,7 +346,7 @@ fn void draw_info(PopupText content, int x, int y, LayoutMetrics* lm, String hig
 	x = max(4, min(x, lm.screen_w - lm.minimap_rect.width - box.width - 20));
 	int top = y - box.height - 4;
 	if (top < lm.tab_bar_height) top = y + lm.line_height + 4;
-	box.draw(x, top, lm, highlight);
+	draw_info_box(&box, x, top, lm, highlight);
 }
 
 fn void draw_match(int x, int y, int width, int height, bool is_start, bool is_end) @local
@@ -409,13 +417,16 @@ fn void draw_modal(Editor* ed, LayoutMetrics* lm) @local
 	modal.picker.visible_rows = layout.rows;
 	modal.picker.ensure_visible();
 	int first = modal.picker.scroll_offset;
-	for (int i = first; i < min(first + layout.rows, modal.picker.items.len()); i++)
+	for (int idx = first; idx < min(first + layout.rows, modal.picker.items.len()); idx++)
 	{
-		int row_y = list.y + (i - first) * layout.row_height + 2;
-		bool is_selected = i == modal.picker.selected_index;
+		int row_y = list.y + (idx - first) * layout.row_height + 2;
+		bool is_selected = idx == modal.picker.selected_index;
 		if (is_selected) platform::draw_rect(list.x + 2, row_y - 1, list.width - 4, layout.row_height - 2, theme.selection_bg);
 		int text_y = row_y + (layout.row_height - lm.char_height) / 2;
-		font::draw_text(modal.picker.items[i].label, list.x + 8, text_y, is_selected ? theme.text_bright : theme.text);
+		PickerItem* item = &modal.picker.items[idx];
+		font::draw_text(item.label, list.x + 8, text_y, is_selected ? theme.text_bright : theme.text);
+		int keys_x = list.x + list.width - lm.get_text_width(item.keys) - 8;
+		font::draw_text(item.keys, keys_x, text_y, is_selected ? theme.text_bright : theme.header_muted);
 	}
 	platform::end_scissor();
 }
@@ -429,10 +440,10 @@ fn void draw_tab_bar(Editor* ed, LayoutMetrics* lm) @local
 
 	int x = 0;
 	int text_y = (height - lm.char_height) / 2;
-	foreach (int i, &tab : ed.tabs)
+	foreach (int idx, &tab : ed.tabs)
 	{
-		bool is_active = i == ed.active_tab_index;
-		String title = c3ed::get_tab_title(i, &tab.doc);
+		bool is_active = idx == ed.active_tab_index;
+		String title = c3ed::get_tab_title(idx, &tab.doc);
 		int width = c3ed::get_tab_width(title, x, lm);
 		if (!width) break;
 
@@ -501,9 +512,9 @@ fn void draw_scope_guides(Tab* tab, int start_line, int end_line, int cursor_lin
 	BytePos last_open = doc.get_line_start_of_line(end_line + LINES_AROUND);
 	List{OpenBrace} braces;
 	braces.tinit();
-	foreach (i, c : doc.table.get_slice(start, last_open + BYTES_AFTER))
+	foreach (idx, c : doc.table.get_slice(start, last_open + BYTES_AFTER))
 	{
-		BytePos pos = start + i;
+		BytePos pos = start + idx;
 		switch (c)
 		{
 			case '\n':
@@ -518,14 +529,13 @@ fn void draw_scope_guides(Tab* tab, int start_line, int end_line, int cursor_lin
 				if (open.pos >= last_open || open.line == line || bottom < top) break;
 				BytePos line_end = doc.get_line_end_of_line(open.line);
 				int col = doc.get_col(doc.get_line_start_of_line(open.line) + doc.get_indent(line_end).len);
-				int x = tab.get_x(col, lm) + lm.char_width / 2;
+				int x = tab.get_x(col, lm) + 1;
 				bool is_active = cursor_line >= open.line && cursor_line <= line;
 				platform::draw_line(x, tab.get_y(top, lm), x, tab.get_y(bottom, lm), is_active ? config::theme.indent_guide_active : config::theme.indent_guide);
 		}
 	}
 }
 
-<* The code with its selections and matches. *>
 fn void draw_code(Editor* ed, Tab* tab, int start_line, int end_line, LayoutMetrics* lm) @local
 {
 	Document* doc = &tab.doc;
@@ -593,7 +603,7 @@ fn void draw_diagnostics(Editor* ed, Tab* tab, int start_line, int end_line, Lay
 {
 	Document* doc = &tab.doc;
 	int line_count = end_line - start_line;
-	Diagnostic*[] worst = mem::temp_array(Diagnostic*, line_count);
+	PanelItem*[] worst = mem::temp_array(PanelItem*, line_count);
 	foreach (&diagnostic : ed.workspace.diagnostics.items)
 	{
 		int line = (int)diagnostic.range.start.line;
@@ -609,14 +619,14 @@ fn void draw_diagnostics(Editor* ed, Tab* tab, int start_line, int end_line, Lay
 			platform::draw_line(x, y, x + 2, y - 2, color);
 			platform::draw_line(x + 2, y - 2, x + 4, y, color);
 		}
-		Diagnostic** shown = &worst[line - start_line];
+		PanelItem** shown = &worst[line - start_line];
 		if (!*shown || diagnostic.severity < (*shown).severity) *shown = diagnostic;
 	}
 
-	foreach (int i, diagnostic : worst)
+	foreach (int idx, diagnostic : worst)
 	{
 		if (!diagnostic) continue;
-		int line = start_line + i;
+		int line = start_line + idx;
 		int end_col = doc.get_col(doc.get_line_end_of_line(line));
 		Color color = get_severity_color(diagnostic.severity);
 		color.a = MESSAGE_ALPHA;
@@ -791,38 +801,7 @@ fn void draw_beside(PopupText content, IntRect area, bool is_above, LayoutMetric
 	InfoBox box = wrap_info(content, min(cols, 80), lm);
 	int x = right_room >= min(box.width, left_room) ? area.x + area.width + GAP : area.x - GAP - box.width;
 	int y = is_above ? area.y + area.height - box.height : min(area.y, lm.screen_h - lm.footer_height - box.height);
-	box.draw(x, max(y, lm.tab_bar_height), lm);
-}
-
-fn void draw_terminal(TerminalPanel* terminal, LayoutMetrics* lm) @local
-{
-	IntRect area = lm.terminal_rect;
-	platform::draw_rect(...area.v, config::theme.panel_bg);
-	platform::draw_rect(0, area.y, area.width, 2, config::theme.accent_blue);
-	font::draw_text("[BUILD & RUN OUTPUT] (Ctrl+~ to toggle | Click+Drag to Copy)", 12, area.y + 6, config::theme.accent_blue);
-
-	platform::begin_scissor(12, area.y + lm.line_height + 4, area.width - 24, area.height - lm.line_height - 8);
-	int first = terminal.get_first_visible_line(lm.terminal_rows);
-	for (int line = first; line < min((int)terminal.lines.len(), first + lm.terminal_rows); line++)
-	{
-		int y = lm.terminal_text.y + (line - first) * lm.line_height;
-		String text = terminal.lines[line];
-		String selected = terminal.get_selected_part(line);
-		if (selected)
-		{
-			int x = lm.terminal_text.x + lm.get_text_width(text[:selected.ptr - text.ptr]);
-			platform::draw_rect(x, y, lm.get_text_width(selected), lm.line_height, config::theme.selection_bg);
-		}
-
-		Color color = config::theme.text;
-		switch
-		{
-			case text.contains("Error") || text.contains("error"):     color = config::theme.accent_red;
-			case text.contains("Warning") || text.contains("warning"): color = config::theme.accent_yellow;
-		}
-		font::draw_text(text, lm.terminal_text.x, y, color);
-	}
-	platform::end_scissor();
+	draw_info_box(&box, x, max(y, lm.tab_bar_height), lm);
 }
 
 fn void draw_footer(Editor* ed, LineCol cursor, LayoutMetrics* lm) @local
@@ -832,7 +811,15 @@ fn void draw_footer(Editor* ed, LineCol cursor, LayoutMetrics* lm) @local
 	int top = lm.screen_h - lm.footer_height;
 	int text_y = top + (lm.footer_height - lm.char_height) / 2;
 	platform::draw_rect(0, top, lm.screen_w, lm.footer_height, config::theme.footer_bg);
-	font::draw_text(ed.get_file_label(), MARGIN, text_y, config::theme.text_bright);
+	IntRect button = lm.get_panel_button();
+	draw_button(ed.terminal.is_open ? c3ed::PANEL_BUTTON_CLOSE : c3ed::PANEL_BUTTON_OPEN, button, lm, ed.modal.hover == PANEL_BUTTON, {
+		.fill = config::theme.selection_bg,
+		.hover_text = config::theme.text_bright,
+		.text = config::theme.text,
+		.hover_border = config::theme.accent_blue,
+		.border = config::theme.tab_border
+	});
+	font::draw_text(ed.get_file_label(), button.x + button.width + MARGIN, text_y, config::theme.text_bright);
 
 	int middle_x = lm.screen_w / 2 - 120;
 	if (doc.cursors.len() > 1)
@@ -908,7 +895,7 @@ fn void render(Editor* ed, LayoutMetrics* lm)
 		LineCol word = doc.get_line_col(ed.hover.word_start);
 		draw_info(ed.hover.info, tab.get_x(word.col, lm), tab.get_y(word.line, lm), lm);
 	}
-	if (ed.terminal.is_open) draw_terminal(&ed.terminal, lm);
+	if (ed.terminal.is_open) draw_bottom_panel(ed, lm);
 	if (ed.modal.kind != NONE) draw_modal(ed, lm);
 	draw_footer(ed, cursor, lm);
 	platform::end_frame();

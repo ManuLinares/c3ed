@@ -1,163 +1,11 @@
 module c3ed;
 import std;
 
-enum PendingSaveAction : char
+enum C3cAction : char
 {
 	NONE,
-	RUN_FILE,
-	COMPILE_FILE
-}
-
-const sz MAX_TERMINAL_LINES = 1000;
-
-struct TerminalPanel
-{
-	bool is_open;
-	List{String} lines;
-	<* The last line on screen. *>
-	int scroll_line;
-	bool auto_scroll;
-
-	bool selecting;
-	LineCol sel_start;
-	LineCol sel_end;
-}
-
-fn void TerminalPanel.init(&self)
-{
-	*self = { .auto_scroll = true };
-	self.lines.init(mem, 128);
-}
-
-fn void TerminalPanel.free(&self)
-{
-	foreach (line : self.lines) line.free(mem);
-	self.lines.free();
-}
-
-fn bool TerminalPanel.has_selection(&self)
-{
-	return self.sel_start.line != self.sel_end.line || self.sel_start.col != self.sel_end.col;
-}
-
-<* Where the selection starts and ends in the text, whichever way it was dragged. *>
-fn LineCol[2] TerminalPanel.get_selection(&self)
-{
-	LineCol anchor = self.sel_start;
-	LineCol head = self.sel_end;
-	bool is_forward = anchor.line < head.line || (anchor.line == head.line && anchor.col <= head.col);
-	return is_forward ? { anchor, head } : { head, anchor };
-}
-
-fn int TerminalPanel.get_last_line(&self) => max(0, (int)self.lines.len() - 1);
-
-<* The first line on screen, when `rows` lines fit. *>
-fn int TerminalPanel.get_first_visible_line(&self, int rows)
-{
-	return math::clamp(self.scroll_line - rows + 1, 0, max(0, (int)self.lines.len() - rows));
-}
-
-<*
- The line and column under `point`.
-
- @param [&in] lm
-*>
-fn LineCol TerminalPanel.get_line_col(&self, GfxPoint point, LayoutMetrics* lm)
-{
-	GfxPoint offset = point - lm.terminal_text;
-	return {
-		.line = self.get_first_visible_line(lm.terminal_rows) + offset.y / lm.line_height,
-		.col = max(0, offset.x / lm.char_width)
-	};
-}
-
-fn void TerminalPanel.finish_selection(&self)
-{
-	if (!self.selecting) return;
-	self.selecting = false;
-	String text = self.get_selected_text();
-	if (text) platform::set_clipboard(text);
-}
-
-fn void TerminalPanel.append_line(&self, String text)
-{
-	self.lines.push(text.copy(mem));
-	if (self.lines.len() > MAX_TERMINAL_LINES) self.lines.pop_first()!!.free(mem);
-	if (self.auto_scroll) self.scroll_line = self.get_last_line();
-}
-
-<* The part of `line` that is selected, or nothing. *>
-fn String TerminalPanel.get_selected_part(&self, int line)
-{
-	LineCol[2] selection = self.get_selection();
-	if (line < selection[0].line || line > selection[1].line) return "";
-	String text = self.lines[line];
-	sz start = line == selection[0].line ? get_char_offset(text, selection[0].col) : 0;
-	sz end = line == selection[1].line ? get_char_offset(text, selection[1].col) : text.len;
-	return text[start:end - start];
-}
-
-<* Where the character number `index` of `text` starts. *>
-fn sz get_char_offset(String text, int index)
-{
-	sz offset = 0;
-	for (; index > 0 && offset < text.len; index--)
-	{
-		offset++;
-		while (offset < text.len && conv::is_cont(text[offset])) offset++;
-	}
-	return offset;
-}
-
-<* The selection, in the temp allocator. *>
-fn String TerminalPanel.get_selected_text(&self)
-{
-	LineCol[2] selection = self.get_selection();
-	DString text;
-	text.tinit();
-	int first = max(selection[0].line, 0);
-	for (int line = first; line <= min(selection[1].line, self.lines.len() - 1); line++)
-	{
-		if (line > first) text.append_char('\n');
-		text.append(self.get_selected_part(line));
-	}
-	return text.str_view();
-}
-
-fn Process? spawn_reader(String[] command, SpawnOptions options = {})
-{
-	return process::spawn(command, options | INHERIT_ENV, in: process::DISCARD, out: process::CAPTURE, err: process::DISCARD);
-}
-
-<* Runs the body for each line that the process prints, until it ends, and frees it. *>
-macro void Process.@each_line(&self; @body(String line))
-{
-	defer (void)self.destroy();
-	File output = self.stdout();
-	while (true) @pool()
-	{
-		String? line = io::treadline(&output);
-		if (catch line) break;
-		@body(line);
-	};
-	(void)self.join();
-}
-
-fn void TerminalPanel.execute(&self, String[] cmd) => @pool()
-{
-	self.is_open = true;
-	self.append_line(string::tformat(">>> Running: %s", string::join(tmem, cmd, " ")));
-
-	Process? process = spawn_reader(cmd, STDERR_TO_STDOUT);
-	if (catch process)
-	{
-		self.append_line("Execution failed.");
-		return;
-	}
-	process.@each_line(; line)
-	{
-		if (line) self.append_line(line);
-	};
+	RUN,
+	BUILD
 }
 
 struct Editor
@@ -167,7 +15,7 @@ struct Editor
 	int active_tab_index;
 	int pending_close_tab_index;
 	int pending_reload_tab_index;
-	PendingSaveAction pending_action_after_save;
+	C3cAction pending_action_after_save;
 
 	Workspace workspace;
 	ModalState modal;
@@ -176,6 +24,9 @@ struct Editor
 	SignaturePopup signature;
 	HoverPopup hover;
 	SnippetSession snippet;
+	PlaceHistory history;
+	PanelList references;
+	BackupStore backups;
 	LspClient lsp;
 
 	float font_scale;
@@ -187,7 +38,9 @@ struct Editor
 	TextRange click_range;
 	bool scrollbar_dragging;
 	bool minimap_dragging;
-	<* From the top of the dragged thumb to the mouse. *>
+	bool panel_scrollbar_dragging;
+	bool panel_resizing;
+	<* From the top of the dragged thumb or panel to the mouse. *>
 	int drag_offset_y;
 
 	float blink_timer;
@@ -219,11 +72,13 @@ fn void Editor.init(&self, String root_dir)
 	self.terminal.init();
 	self.autocomplete.init();
 	self.snippet.stops.init(mem);
+	self.history.places.init(mem);
+	self.references.init();
 }
 
 fn void Editor.free(&self)
 {
-	self.lsp.stop();
+	stop_client(&self.lsp);
 	foreach (&tab : self.tabs) tab.doc.free();
 	self.tabs.free();
 	self.workspace.free();
@@ -231,6 +86,9 @@ fn void Editor.free(&self)
 	self.terminal.free();
 	self.autocomplete.free();
 	self.snippet.stops.free();
+	self.history.free();
+	self.references.free();
+	self.backups.free();
 	self.signature.clear();
 	self.hover.clear();
 	self.status.free(mem);
@@ -261,13 +119,13 @@ fn void Editor.open_untitled(&self, String text = "")
 
  @return "False if it cannot be read"
 *>
-fn bool Editor.open_file(&self, String path)
+fn bool open_file(Editor* editor, String path)
 {
 	String absolute_path = get_absolute_path(path);
-	foreach (int i, &open_tab : self.tabs)
+	foreach (int idx, &open_tab : editor.tabs)
 	{
 		if (!open_tab.doc.is_file_specified || get_absolute_path(open_tab.doc.filepath) != absolute_path) continue;
-		self.activate_tab(i);
+		editor.activate_tab(idx);
 		return true;
 	}
 
@@ -277,7 +135,7 @@ fn bool Editor.open_file(&self, String path)
 		char[]? loaded = file::load(mem, path);
 		if (catch err = loaded)
 		{
-			self.show_status(string::tformat("CANNOT OPEN %s: %s", path, err));
+			editor.show_status(string::tformat("CANNOT OPEN %s: %s", path, err));
 			return false;
 		}
 		content = loaded;
@@ -285,11 +143,11 @@ fn bool Editor.open_file(&self, String path)
 	Tab tab;
 	tab.doc.init(path, file_specified: true, content: content);
 	tab.doc.last_disk_mtime = file::last_modified(path) ?? {};
-	tab.doc.git.update(path);
+	update_git_marks(&tab.doc.git, path);
 
-	bool replaces_empty_tab = self.tabs.len() == 1 && !self.tabs[0].doc.is_file_specified && !self.tabs[0].doc.is_modified;
-	if (replaces_empty_tab) self.remove_tab(0);
-	self.add_tab(tab);
+	bool replaces_empty_tab = editor.tabs.len() == 1 && !editor.tabs[0].doc.is_file_specified && !editor.tabs[0].doc.is_modified;
+	if (replaces_empty_tab) remove_tab(editor, 0);
+	editor.add_tab(tab);
 	return true;
 }
 
@@ -305,37 +163,38 @@ fn void Editor.activate_tab(&self, int index)
 	self.reset_cursor_blink();
 }
 
-fn void Editor.remove_tab(&self, int index)
+fn void remove_tab(Editor* editor, int index)
 {
-	Document* doc = &self.tabs[index].doc;
-	self.lsp.close_document(doc);
+	Document* doc = &editor.tabs[index].doc;
+	send_did_close(&editor.lsp, doc);
+	doc.discard_backup();
 	doc.free();
-	self.tabs.remove_at(index);
+	editor.tabs.remove_at(index);
 }
 
-fn void Editor.close_tab(&self, int index)
+fn void close_tab(Editor* editor, int index)
 {
-	self.remove_tab(index);
-	if (!self.tabs.len())
+	remove_tab(editor, index);
+	if (!editor.tabs.len())
 	{
-		self.open_untitled();
+		editor.open_untitled();
 		return;
 	}
-	bool moves_back = index < self.active_tab_index || self.active_tab_index == self.tabs.len();
-	self.activate_tab(moves_back ? self.active_tab_index - 1 : self.active_tab_index);
+	bool moves_back = index < editor.active_tab_index || editor.active_tab_index == editor.tabs.len();
+	editor.activate_tab(moves_back ? editor.active_tab_index - 1 : editor.active_tab_index);
 }
 
 <* Closes a tab, after asking what to do with unsaved changes. *>
-fn void Editor.request_close_tab(&self, int index)
+fn void request_close_tab(Editor* editor, int index)
 {
-	if (!self.tabs[index].doc.is_modified)
+	if (!editor.tabs[index].doc.is_modified)
 	{
-		self.close_tab(index);
+		close_tab(editor, index);
 		return;
 	}
-	self.pending_close_tab_index = index;
-	self.activate_tab(index);
-	self.modal.ask(CONFIRM_CLOSE_TAB, YES);
+	editor.pending_close_tab_index = index;
+	editor.activate_tab(index);
+	editor.modal.ask(CONFIRM_CLOSE_TAB, YES);
 }
 
 fn String get_tab_title(sz index, Document* doc)
@@ -362,17 +221,16 @@ struct TabHit
 	bool is_close_button;
 }
 
-<* The tab title at a mouse position. *>
 fn TabHit? Editor.get_tab_at(&self, GfxPoint mouse, LayoutMetrics* lm)
 {
 	if (mouse.x < 0 || mouse.y < 0 || mouse.y >= lm.tab_bar_height) return NOT_FOUND~;
 	int right = 0;
-	foreach (int i, &tab : self.tabs)
+	foreach (int idx, &tab : self.tabs)
 	{
-		int width = get_tab_width(get_tab_title(i, &tab.doc), right, lm);
+		int width = get_tab_width(get_tab_title(idx, &tab.doc), right, lm);
 		if (!width) break;
 		right += width;
-		if (mouse.x < right) return { i, mouse.x >= right - lm.tab_close_width };
+		if (mouse.x < right) return { idx, mouse.x >= right - lm.tab_close_width };
 	}
 	return NOT_FOUND~;
 }
@@ -385,23 +243,31 @@ fn String Editor.get_file_label(&self)
 	return string::tformat("%s%s%s", doc.filepath, doc.is_modified ? " [+]" : "", status);
 }
 
-<* Opens the selected file, or lists the selected directory. *>
-fn void Editor.open_picked_item(&self, LayoutMetrics* lm)
+<* Opens the selected file, lists the selected directory or runs the selected command. *>
+fn void open_picked_item(Editor* editor, LayoutMetrics* lm)
 {
-	if (!self.modal.picker.items.len()) return;
-	PickerItem* item = &self.modal.picker.items[self.modal.picker.selected_index];
+	if (!editor.modal.picker.items.len()) return;
+	PickerItem* item = &editor.modal.picker.items[editor.modal.picker.selected_index];
+	if (editor.modal.kind == SHORTCUTS)
+	{
+		editor.modal.close();
+		dispatch_command(editor, item.command, lm);
+		return;
+	}
 	String path = resolve_path_string(item.target_path);
 	if (file::is_dir(path))
 	{
-		self.modal.input.set_text(item.target_path);
-		self.reset_cursor_blink();
-		self.modal.update_quick_open_results(&self.workspace);
+		editor.modal.input.set_text(item.target_path);
+		editor.reset_cursor_blink();
+		update_quick_open_results(&editor.modal, &editor.workspace);
 		return;
 	}
 	bool goes_to_line = item.line > 0;
 	LineCol target = { item.line - 1, max(0, item.col - 1) };
-	self.modal.close();
-	if (self.open_file(path) && goes_to_line) self.active_tab().goto(target.line, target.col, lm);
+	editor.modal.close();
+	if (!open_file(editor, path) || !goes_to_line) return;
+	editor.active_tab().goto(target.line, target.col, lm);
+	editor.history.has_jumped = true;
 }
 
 <* Shows `text` in the footer for a moment. *>
@@ -413,27 +279,40 @@ fn void Editor.show_status(&self, String text)
 }
 
 <*
- Writes the document to `path`, which becomes its file, or shows why it could not.
+ Writes the document to `path`, which becomes its file.
 
- @return "True if the file was written"
+ @param [&inout] doc
 *>
-fn bool Editor.save_document(&self, Document* doc, String path)
+fn void? write_document(Document* doc, String path)
 {
-	if (catch err = file::save(path, doc.table.get_text()))
-	{
-		self.show_status(string::tformat("SAVE FAILED: %s", err));
-		return false;
-	}
-	if (path != doc.filepath) self.lsp.close_document(doc);
+	write_file(path, doc.table.get_text())!;
 	String old_path = doc.filepath;
 	doc.filepath = path.copy(mem);
 	old_path.free(mem);
 	doc.is_file_specified = true;
 	doc.is_modified = false;
+	doc.last_edit = OTHER;
 	doc.last_disk_mtime = file::last_modified(doc.filepath) ?? {};
-	doc.git.update(doc.filepath);
-	self.lsp.did_save(doc);
-	self.show_status("SAVED");
+	update_git_marks(&doc.git, doc.filepath);
+}
+
+<*
+ Writes the document to `path`, which becomes its file, or shows why it could not.
+
+ @param [&inout] doc
+ @return "True if the file was written"
+*>
+fn bool save_document(Editor* editor, Document* doc, String path)
+{
+	bool is_renamed = path != doc.filepath;
+	if (catch err = write_document(doc, path))
+	{
+		editor.show_status(string::tformat("SAVE FAILED: %s", err));
+		return false;
+	}
+	if (is_renamed) send_did_close(&editor.lsp, doc);
+	send_did_save(&editor.lsp, doc);
+	editor.show_status("SAVED");
 	return true;
 }
 
@@ -470,9 +349,11 @@ fn String Editor.get_modal_prompt(&self)
 		case FIND:                return string::tformat("FIND (%d matches) %s - [Up/Down] Prev/Next [Esc] Close", self.modal.cached_match_count, self.modal.get_case_label());
 		case REPLACE:             return string::tformat("FIND & REPLACE (%d matches) %s - [Enter] Replace [Ctrl+Enter] Replace All [Tab] Switch", self.modal.cached_match_count, self.modal.get_case_label());
 		case SAVE_AS:             return "SAVE FILE AS:";
+		case RENAME:              return string::tformat("RENAME %s TO:", self.modal.old_name);
 		case QUICK_OPEN:          return string::tformat("QUICK FILE OPEN (Ctrl+O) - %d items", self.modal.picker.items.len());
 		case GLOBAL_GREP:         return string::tformat("GLOBAL GREP (Ctrl+Shift+F) - %d matches", self.modal.picker.items.len());
 		case SYMBOL_OUTLINE:      return string::tformat("DOCUMENT OUTLINE / SYMBOL PICKER (Ctrl+Shift+R) - %d symbols", self.modal.picker.items.len());
+		case SHORTCUTS:           return string::tformat("SHORTCUTS (F1) - %d commands - [Enter] Run", self.modal.picker.items.len());
 		case CONFIRM_EXIT:        return "UNSAVED CHANGES! Save all files before quitting?";
 		case CONFIRM_CLOSE_TAB:   return "UNSAVED CHANGES! Save file before closing tab?";
 		case CONFIRM_DISK_RELOAD: return "FILE MODIFIED EXTERNALLY! Reload disk version?";
@@ -493,7 +374,6 @@ struct ModalLayout
 	int rows;
 }
 
-<* @param [&in] lm *>
 fn ModalLayout Editor.get_modal_layout(&self, LayoutMetrics* lm)
 {
 	const PADDING = config::LAYOUT_METRICS.modal_padding_x;
@@ -524,9 +404,9 @@ fn ModalLayout Editor.get_modal_layout(&self, LayoutMetrics* lm)
 	layout.rows = max(1, layout.list.height / layout.row_height);
 
 	int button_width = (inner_width - 2 * BUTTON_GAP) / 3;
-	foreach (int i, &button : layout.buttons)
+	foreach (int idx, &button : layout.buttons)
 	{
-		*button = { left + i * (button_width + BUTTON_GAP), prompt_bottom + 12, button_width, input_height };
+		*button = { left + idx * (button_width + BUTTON_GAP), prompt_bottom + 12, button_width, input_height };
 	}
 	if (kind.is_search)
 	{
@@ -540,55 +420,56 @@ fn ModalLayout Editor.get_modal_layout(&self, LayoutMetrics* lm)
 fn HoverTarget Editor.get_hover_target(&self, LayoutMetrics* lm)
 {
 	GfxPoint mouse = platform::get_mouse_pos();
+	if (self.modal.kind == NONE && lm.get_panel_button().contains_point(mouse)) return PANEL_BUTTON;
 	if (self.modal.kind.is_search && self.get_modal_layout(lm).case_toggle.contains_point(mouse)) return CASE_TOGGLE;
 	if (!self.modal.kind.is_question) return NONE;
-	foreach (i, button : self.get_modal_layout(lm).buttons)
+	foreach (idx, button : self.get_modal_layout(lm).buttons)
 	{
-		if (button.contains_point(mouse)) return QUESTION_BUTTONS[i];
+		if (button.contains_point(mouse)) return QUESTION_BUTTONS[idx];
 	}
 	return NONE;
 }
 
 <* Does what a button of the open question says. *>
-fn void Editor.answer(&self, HoverTarget button)
+fn void answer_question(Editor* editor, HoverTarget button)
 {
 	if (button == NONE) return;
 	if (button == CANCEL)
 	{
-		self.cancel_modal();
+		editor.cancel_modal();
 		return;
 	}
 	bool is_yes = button == YES;
-	ModalKind question = self.modal.kind;
-	self.modal.close();
+	ModalKind question = editor.modal.kind;
+	editor.modal.close();
 	switch (question)
 	{
 		case CONFIRM_CLOSE_TAB:
-			int index = self.pending_close_tab_index;
-			Document* doc = &self.tabs[index].doc;
+			int index = editor.pending_close_tab_index;
+			Document* doc = &editor.tabs[index].doc;
 			if (is_yes && !doc.is_file_specified)
 			{
-				self.ask_save_path();
+				editor.ask_save_path();
 				return;
 			}
-			self.pending_close_tab_index = -1;
-			if (!is_yes || self.save_document(doc, doc.filepath)) self.close_tab(index);
+			editor.pending_close_tab_index = -1;
+			if (!is_yes || save_document(editor, doc, doc.filepath)) close_tab(editor, index);
 		case CONFIRM_EXIT:
-			foreach (int i, &tab : self.tabs)
+			foreach (int idx, &tab : editor.tabs)
 			{
-				if (!is_yes || !tab.doc.is_modified || self.save_document(&tab.doc, tab.doc.filepath)) continue;
-				self.activate_tab(i);
+				if (!is_yes || !tab.doc.is_modified || save_document(editor, &tab.doc, tab.doc.filepath)) continue;
+				editor.activate_tab(idx);
 				return;
 			}
-			self.should_exit = true;
+			editor.should_exit = true;
 		case CONFIRM_DISK_RELOAD:
 			if (!is_yes) return;
-			if (catch err = self.tabs[self.pending_reload_tab_index].reload())
+			if (catch err = reload_tab(&editor.tabs[editor.pending_reload_tab_index]))
 			{
-				self.show_status(string::tformat("RELOAD FAILED: %s", err));
+				editor.show_status(string::tformat("RELOAD FAILED: %s", err));
 				return;
 			}
-			self.show_status("RELOADED");
+			editor.show_status("RELOADED");
 		default:
 			unreachable("Not a question");
 	}
@@ -602,68 +483,84 @@ fn void Editor.cancel_modal(&self)
 	self.modal.close();
 }
 
-<* Saves the document of the "save as" dialog, then does what waited for it. *>
-fn void Editor.finish_save_as(&self)
+<*
+ Saves the document of the "save as" dialog, then does what waited for it.
+
+ @param [&inout] editor
+*>
+fn void finish_save_as(Editor* editor)
 {
-	String path = resolve_path_string(self.modal.input.view());
-	int closing_index = self.pending_close_tab_index;
-	PendingSaveAction action = self.pending_action_after_save;
+	String path = resolve_path_string(editor.modal.input.view());
+	int closing_index = editor.pending_close_tab_index;
+	C3cAction action = editor.pending_action_after_save;
 	if (path)
 	{
-		if (!self.save_document(self.active_doc(), path)) return;
-		self.workspace.invalidate_files();
+		if (!save_document(editor, editor.active_doc(), path)) return;
+		editor.workspace.invalidate_files();
 	}
-	self.cancel_modal();
+	editor.cancel_modal();
 	if (!path) return;
-	if (closing_index >= 0) self.close_tab(closing_index);
-	if (action != NONE) self.run_file(action);
+	if (closing_index >= 0) close_tab(editor, closing_index);
+	if (action != NONE) run_file(editor, action);
 }
 
-fn void Editor.run_file(&self, PendingSaveAction action)
+fn void run_file(Editor* editor, C3cAction action)
 {
-	Document* doc = self.active_doc();
+	Document* doc = editor.active_doc();
 	if (!doc.is_file_specified)
 	{
-		self.ask_save_path();
-		self.pending_action_after_save = action;
+		editor.ask_save_path();
+		editor.pending_action_after_save = action;
 		return;
 	}
-	if (doc.is_modified && !self.save_document(doc, doc.filepath)) return;
-	self.terminal.execute({ "c3c", action == RUN_FILE ? "compile-run" : "compile", doc.filepath });
+	if (doc.is_modified && !save_document(editor, doc, doc.filepath)) return;
+	run_in_terminal(&editor.terminal, { "c3c", action == RUN ? "compile-run" : "compile", doc.filepath });
 }
 
 <* Runs or builds the project or, without one, the active file. *>
-fn void Editor.run_project(&self, PendingSaveAction action)
+fn void run_project(Editor* editor, C3cAction action)
 {
 	if (file::exists("project.json"))
 	{
-		self.terminal.execute({ "c3c", action == RUN_FILE ? "run" : "build" });
+		foreach (&tab : editor.tabs)
+		{
+			Document* doc = &tab.doc;
+			if (doc.is_modified && doc.is_file_specified && !save_document(editor, doc, doc.filepath)) return;
+		}
+		run_in_terminal(&editor.terminal, { "c3c", action == RUN ? "run" : "build" });
 		return;
 	}
-	if (self.active_doc().is_file_specified) self.run_file(action);
+	if (editor.active_doc().is_file_specified) run_file(editor, action);
+}
+
+<* The path that holds the `kind` of data of a folder. *>
+fn String? get_data_path(String workspace_dir, String kind)
+{
+	Path dir = path::config_directory(tmem)!.tappend("c3ed")!;
+	(void)path::mkdir(dir, recursive: true);
+	return dir.tappend(string::tformat("%s_%x", kind, workspace_dir.hash()))!;
 }
 
 fn String? get_session_file_path(String workspace_dir) @local
 {
-	Path dir = path::config_directory(tmem)!.tappend("c3ed")!;
-	(void)path::mkdir(dir, recursive: true);
-	return dir.tappend(string::tformat("session_%x.ini", workspace_dir.hash()))!;
+	return string::tformat("%s.ini", get_data_path(workspace_dir, "session"));
 }
 
-fn void Editor.save_session(&self, String workspace_dir) => @pool()
+fn void save_session(Editor* editor, String workspace_dir) => @pool()
 {
 	String? session_path = get_session_file_path(workspace_dir);
 	if (catch session_path) return;
 
 	Object* root = object::new_obj(tmem);
 	Object* session = object::new_obj(tmem);
-	session.set("active_tab", string::tformat("%d", self.active_tab_index));
-	session.set("font_scale", string::tformat("%f", self.font_scale));
-	session.set("terminal_open", string::tformat("%s", self.terminal.is_open));
-	session.set("tab_count", string::tformat("%d", self.tabs.len()));
+	session.set("active_tab", string::tformat("%d", editor.active_tab_index));
+	session.set("font_scale", string::tformat("%f", editor.font_scale));
+	session.set("terminal_open", string::tformat("%s", editor.terminal.is_open));
+	session.set("panel_height", string::tformat("%d", editor.terminal.height));
+	session.set("tab_count", string::tformat("%d", editor.tabs.len()));
 	root.set("session", session);
 
-	foreach (i, &tab : self.tabs)
+	foreach (idx, &tab : editor.tabs)
 	{
 		Cursor* cursor = tab.doc.primary_cursor();
 		Object* section = object::new_obj(tmem);
@@ -673,31 +570,31 @@ fn void Editor.save_session(&self, String workspace_dir) => @pool()
 		section.set("scroll_col", string::tformat("%d", tab.scroll_col));
 		section.set("cursor_pos", string::tformat("%d", cursor.pos));
 		section.set("cursor_anchor", string::tformat("%d", cursor.anchor));
-		root.set(string::tformat("tab_%d", i), section);
+		root.set(string::tformat("tab_%d", idx), section);
 	}
 	(void)file::save(session_path, ini::encode(tmem, root));
 }
 
 <* Opens the tabs of the last session in `workspace_dir`, if there was one. *>
-fn void? Editor.load_session(&self, String workspace_dir) => @pool()
+fn void? load_session(Editor* editor, String workspace_dir) => @pool()
 {
 	String content = (String)file::load(tmem, get_session_file_path(workspace_dir)!)!;
 	Object* root = ini::parse(tmem, content)!;
 	Object* session = root.get("session")!;
 
 	int tab_count = session.get_int("tab_count") ?? 0;
-	for (int i = 0; i < tab_count; i++)
+	for (int idx = 0; idx < tab_count; idx++)
 	{
-		Object* section = root.get(string::tformat("tab_%d", i))!;
+		Object* section = root.get(string::tformat("tab_%d", idx))!;
 		if (get_ini_bool(section, "is_file_specified"))
 		{
-			if (!self.open_file(section.get_string("filepath")!)) continue;
+			if (!open_file(editor, section.get_string("filepath")!)) continue;
 		}
 		else
 		{
-			self.open_untitled();
+			editor.open_untitled();
 		}
-		Tab* tab = self.active_tab();
+		Tab* tab = editor.active_tab();
 		tab.scroll_line = math::clamp(section.get_int("scroll_line") ?? 0, 0, tab.doc.get_total_lines() - 1);
 		tab.scroll_col = section.get_int("scroll_col") ?? 0;
 		tab.doc.select(
@@ -705,10 +602,11 @@ fn void? Editor.load_session(&self, String workspace_dir) => @pool()
 			min(section.get_int("cursor_pos") ?? 0, tab.doc.table.len())
 		);
 	}
-	self.active_tab_index = math::clamp(session.get_int("active_tab") ?? 0, 0, max(0, (int)self.tabs.len() - 1));
-	self.set_font_scale(session.get_string("font_scale").to_float() ?? self.font_scale);
-	self.terminal.is_open = get_ini_bool(session, "terminal_open");
-	self.reset_cursor_blink();
+	editor.active_tab_index = math::clamp(session.get_int("active_tab") ?? 0, 0, max(0, (int)editor.tabs.len() - 1));
+	editor.set_font_scale(session.get_string("font_scale").to_float() ?? editor.font_scale);
+	editor.terminal.is_open = get_ini_bool(session, "terminal_open");
+	editor.terminal.height = session.get_int("panel_height") ?? editor.terminal.height;
+	editor.reset_cursor_blink();
 }
 
 fn bool get_ini_bool(Object* section, String key) @local => (section.get_string(key) ?? "") == "true";
@@ -724,13 +622,17 @@ macro void Document.@move_cursors(&self, bool selects, bool keeps_columns = fals
 	self.normalize_cursors(keeps_columns);
 }
 
-<* Asks for the clipboard text. It goes to `input` or the active tab, even if the focus moves before it arrives. *>
-fn void Editor.request_paste(&self, TextInputWidget* input = null)
+<*
+ Asks for the clipboard text. It goes to `input` or the active tab, even if the focus moves before it arrives.
+
+ @param [&inout] editor
+*>
+fn void request_paste(Editor* editor, TextInputWidget* input = null)
 {
-	foreach (&tab : self.tabs) tab.is_paste_target = false;
-	if (!input) self.active_tab().is_paste_target = true;
-	self.paste_input = input;
-	self.paste_modal = self.modal.kind;
+	foreach (&tab : editor.tabs) tab.is_paste_target = false;
+	if (!input) editor.active_tab().is_paste_target = true;
+	editor.paste_input = input;
+	editor.paste_modal = editor.modal.kind;
 	platform::request_paste();
 }
 
@@ -745,24 +647,6 @@ fn void Editor.paste_into_tab(&self, String text, LayoutMetrics* lm)
 	}
 }
 
-<* Everything on screen that moving the mouse can change. *>
-fn sz[9] Editor.mouse_state(&self)
-{
-	Tab* tab = self.active_tab();
-	Cursor* cursor = tab.doc.primary_cursor();
-	return {
-		cursor.pos,
-		cursor.anchor,
-		tab.scroll_line,
-		self.terminal.sel_end.line,
-		self.terminal.sel_end.col,
-		(sz)self.terminal.has_selection(),
-		self.modal.hover.ordinal,
-		(sz)self.cursor_visible,
-		self.hover.info.text.len
-	};
-}
-
 <* Seconds until something changes on its own: the caret, a message, a search or a file check. *>
 fn float Editor.time_to_next_update(&self)
 {
@@ -771,6 +655,10 @@ fn float Editor.time_to_next_update(&self)
 	if (self.modal.kind == GLOBAL_GREP && self.modal.grep_dirty)
 	{
 		seconds = min(seconds, (float)(self.modal.grep_due_time - platform::get_time()));
+	}
+	foreach (&tab : self.tabs)
+	{
+		if (tab.doc.backup_due) seconds = min(seconds, (float)(tab.doc.backup_due - platform::get_time()));
 	}
 	if (self.hover.due_time) seconds = min(seconds, (float)(self.hover.due_time - platform::get_time()));
 	if (config::settings.file_watcher_enabled)
@@ -805,13 +693,17 @@ fn void Editor.open_find(&self, ModalKind kind)
 	self.modal.update_cached_search_matches(doc);
 }
 
-<* Does what a key is bound to, then scrolls to the cursor if the command moved it. *>
-fn void Editor.dispatch_command(&self, EditorCommand cmd, LayoutMetrics* lm)
+<*
+ Does what a key is bound to, then scrolls to the cursor if the command moved it.
+
+ @param [&inout] editor
+*>
+fn void dispatch_command(Editor* editor, EditorCommand cmd, LayoutMetrics* lm)
 {
-	Tab* tab = self.active_tab();
+	Tab* tab = editor.active_tab();
 	Document* doc = &tab.doc;
-	int tab_count = (int)self.tabs.len();
-	bool shift = self.modifiers.shift;
+	int tab_count = (int)editor.tabs.len();
+	bool shift = editor.modifiers.shift;
 
 	switch (cmd)
 	{
@@ -819,24 +711,16 @@ fn void Editor.dispatch_command(&self, EditorCommand cmd, LayoutMetrics* lm)
 			return;
 
 		case NEW_TAB:
-			self.open_untitled();
+			editor.open_untitled();
 		case CLOSE_TAB:
-			self.request_close_tab(self.active_tab_index);
+			request_close_tab(editor, editor.active_tab_index);
 		case NEXT_TAB:
-			self.activate_tab((self.active_tab_index + 1) % tab_count);
+			editor.activate_tab((editor.active_tab_index + 1) % tab_count);
 		case PREV_TAB:
-			self.activate_tab((self.active_tab_index + tab_count - 1) % tab_count);
-		case TAB_1:
-		case TAB_2:
-		case TAB_3:
-		case TAB_4:
-		case TAB_5:
-		case TAB_6:
-		case TAB_7:
-		case TAB_8:
-		case TAB_9:
+			editor.activate_tab((editor.active_tab_index + tab_count - 1) % tab_count);
+		case TAB_1..TAB_9:
 			int index = cmd.ordinal - EditorCommand.TAB_1.ordinal;
-			if (index < tab_count) self.activate_tab(index);
+			if (index < tab_count) editor.activate_tab(index);
 
 		case MOVE_LEFT:
 			doc.@move_cursors(shift; cur)
@@ -865,7 +749,7 @@ fn void Editor.dispatch_command(&self, EditorCommand cmd, LayoutMetrics* lm)
 			};
 		case PAGE_UP:
 		case PAGE_DOWN:
-			int pages = 1 + min((int)(self.page_hold_timer * config::TIMING.page_hold_multiplier), config::TIMING.max_page_speed);
+			int pages = 1 + min((int)(editor.page_hold_timer * config::TIMING.page_hold_multiplier), config::TIMING.max_page_speed);
 			int step = lm.visible_lines * (cmd == PAGE_UP ? -pages : pages);
 			doc.@move_cursors(shift, keeps_columns: true; cur)
 			{
@@ -894,18 +778,20 @@ fn void Editor.dispatch_command(&self, EditorCommand cmd, LayoutMetrics* lm)
 			if (doc.cursors.len() == 1) doc.primary_cursor().move_to(doc.primary_cursor().pos);
 			doc.drop_other_cursors();
 		case ADD_CURSOR_ABOVE:
+			if (shift && doc.has_selection()) nextcase MOVE_UP;
 			doc.add_cursor_vertical(above: true);
 		case ADD_CURSOR_BELOW:
+			if (shift && doc.has_selection()) nextcase MOVE_DOWN;
 			doc.add_cursor_vertical(above: false);
 		case ADD_NEXT_OCCURRENCE:
 			tab.add_next_occurrence(lm);
-			self.reset_cursor_blink();
+			editor.reset_cursor_blink();
 			return;
 
 		case BACKSPACE:
-			doc.delete_to(&get_prev_char_pos);
+			doc.delete_to(&get_prev_char_pos, DELETE_LEFT);
 		case DELETE:
-			doc.delete_to(&get_next_char_pos);
+			doc.delete_to(&get_next_char_pos, DELETE_RIGHT);
 		case DELETE_WORD_LEFT:
 			doc.delete_to(&get_prev_word_pos);
 		case DELETE_WORD_RIGHT:
@@ -913,7 +799,14 @@ fn void Editor.dispatch_command(&self, EditorCommand cmd, LayoutMetrics* lm)
 		case ENTER:
 			doc.handle_enter();
 		case INSERT_TAB:
-			doc.has_selection() ? doc.indent_block() : doc.insert_text("\t");
+			if (doc.has_selection())
+			{
+				doc.indent_block();
+			}
+			else
+			{
+				doc.insert_text("\t");
+			}
 		case OUTDENT:
 			doc.outdent_block();
 		case DUPLICATE_LINE:
@@ -931,7 +824,7 @@ fn void Editor.dispatch_command(&self, EditorCommand cmd, LayoutMetrics* lm)
 		case TO_LOWERCASE:
 			doc.convert_case_selection(to_upper: false);
 		case CUT:
-			doc.copy_selection();
+			copy_selection(doc);
 			doc.insert_text("");
 		case UNDO:
 			doc.step_history(is_undo: true);
@@ -939,88 +832,122 @@ fn void Editor.dispatch_command(&self, EditorCommand cmd, LayoutMetrics* lm)
 			doc.step_history(is_undo: false);
 
 		case COPY:
-			doc.copy_selection();
+			copy_selection(doc);
 			return;
 		case PASTE:
-			self.request_paste();
+			request_paste(editor);
 			return;
 
 		case OPEN_FIND:
-			self.open_find(FIND);
+			editor.open_find(FIND);
 			return;
 		case OPEN_REPLACE:
-			self.open_find(REPLACE);
+			editor.open_find(REPLACE);
 			return;
 		case FIND_NEXT:
-			self.modal.find_next(tab, lm);
+			find_next(&editor.modal, tab, lm);
 			return;
 		case FIND_PREV:
-			self.modal.find_next(tab, lm, reverse: true);
+			find_next(&editor.modal, tab, lm, reverse: true);
 			return;
 		case OPEN_QUICK_OPEN:
-			self.open_modal(QUICK_OPEN);
-			self.workspace.refresh_files();
-			self.modal.update_quick_open_results(&self.workspace);
+			editor.open_modal(QUICK_OPEN);
+			refresh_files(&editor.workspace);
+			update_quick_open_results(&editor.modal, &editor.workspace);
 			return;
 		case OPEN_GLOBAL_GREP:
-			self.open_modal(GLOBAL_GREP);
-			self.workspace.refresh_files();
-			self.modal.clear_picker();
+			editor.open_modal(GLOBAL_GREP);
+			refresh_files(&editor.workspace);
+			editor.modal.clear_picker();
 			return;
 		case OPEN_GOTO_LINE:
-			self.open_modal(GOTO_LINE);
+			editor.open_modal(GOTO_LINE);
 			return;
 		case OPEN_SYMBOL_OUTLINE:
-			self.open_modal(SYMBOL_OUTLINE);
-			self.modal.clear_outline();
-			self.modal.clear_picker();
-			self.lsp.request_symbols(OUTLINE, doc);
+			editor.open_modal(SYMBOL_OUTLINE);
+			editor.modal.clear_outline();
+			editor.modal.clear_picker();
+			request_symbols(&editor.lsp, OUTLINE, doc);
+			return;
+
+		case SHOW_SHORTCUTS:
+			editor.open_modal(SHORTCUTS);
+			editor.modal.update_shortcut_results();
 			return;
 
 		case TRIGGER_AUTOCOMPLETE:
-			self.suggest(is_forced: true);
+			suggest(editor, is_forced: true);
 			return;
 		case GOTO_DEFINITION:
-			self.goto_definition();
+			goto_definition(editor);
+			return;
+		case FIND_REFERENCES:
+			find_references(editor);
+			return;
+		case NEXT_REFERENCE:
+			step_item(editor, &editor.references, 1, lm);
+			return;
+		case PREV_REFERENCE:
+			step_item(editor, &editor.references, -1, lm);
+			return;
+		case RENAME:
+			editor.ask_new_name();
+			return;
+		case GO_BACK:
+			go_to_place(editor, -1, lm);
+			return;
+		case GO_FORWARD:
+			go_to_place(editor, 1, lm);
 			return;
 		case GOTO_NEXT_SYMBOL:
-			self.lsp.request_symbols(NEXT_SYMBOL, doc);
+			request_symbols(&editor.lsp, NEXT_SYMBOL, doc);
 			return;
 		case FORMAT:
-			self.format();
+			format_active_doc(editor);
 			return;
 
 		case BUILD_PROJECT:
-			self.run_project(COMPILE_FILE);
+			run_project(editor, BUILD);
 			return;
 		case RUN_PROJECT:
-			self.run_project(RUN_FILE);
+			run_project(editor, RUN);
 			return;
 		case COMPILE_THIS_FILE:
-			self.run_file(COMPILE_FILE);
+			run_file(editor, BUILD);
 			return;
 		case RUN_THIS_FILE:
-			self.run_file(RUN_FILE);
+			run_file(editor, RUN);
 			return;
 		case TOGGLE_TERMINAL:
-			self.terminal.is_open = !self.terminal.is_open;
+			toggle_panel(&editor.terminal, OUTPUT);
+			return;
+		case TOGGLE_PROBLEMS:
+			toggle_panel(&editor.terminal, PROBLEMS);
+			if (editor.terminal.is_open) request_problems(editor);
+			return;
+		case NEXT_PROBLEM:
+			step_item(editor, &editor.workspace.diagnostics, 1, lm);
+			return;
+		case PREV_PROBLEM:
+			step_item(editor, &editor.workspace.diagnostics, -1, lm);
 			return;
 
 		case SAVE_FILE:
-			doc.is_file_specified ? (void)self.save_document(doc, doc.filepath) : self.ask_save_path();
+			if (!doc.is_file_specified) nextcase SAVE_AS;
+			save_document(editor, doc, doc.filepath);
 			return;
 		case SAVE_AS:
-			self.ask_save_path();
+			editor.ask_save_path();
 			return;
 		case QUIT:
-			self.request_exit();
+			editor.request_exit();
 			return;
 		case ZOOM_IN:
-			self.set_font_scale(self.font_scale + config::LAYOUT_METRICS.font_zoom_step);
+			editor.set_font_scale(editor.font_scale + config::LAYOUT_METRICS.font_zoom_step);
 			return;
 		case ZOOM_OUT:
-			self.set_font_scale(self.font_scale - config::LAYOUT_METRICS.font_zoom_step);
+			editor.set_font_scale(editor.font_scale - config::LAYOUT_METRICS.font_zoom_step);
 			return;
 	}
-	self.active_tab().ensure_cursor_visible(lm);
+	editor.active_tab().ensure_cursor_visible(lm);
 }

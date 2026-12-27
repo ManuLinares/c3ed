@@ -17,21 +17,21 @@ fn void check_line_index(Document* doc) @local
 	doc.rebuild_line_index();
 	test::eq(starts.len(), doc.line_starts.len());
 	test::eq(tokens.len(), doc.long_tokens.len());
-	foreach (i, start : starts) test::eq(start, doc.line_starts[i]);
-	foreach (i, &token : tokens)
+	foreach (idx, start : starts) test::eq(start, doc.line_starts[idx]);
+	foreach (idx, &token : tokens)
 	{
-		test::eq(token.start, doc.long_tokens[i].start);
-		test::eq(token.end, doc.long_tokens[i].end);
+		test::eq(token.start, doc.long_tokens[idx].start);
+		test::eq(token.end, doc.long_tokens[idx].end);
 	}
 
 	String text = doc.table.get_text();
 	TokenType[] whole = mem::talloc_array(TokenType, text.len);
 	syntax::get_types(text, whole);
-	foreach (i, start : starts)
+	foreach (idx, start : starts)
 	{
 		TokenType[] types = mem::talloc_array(TokenType, doc.get_line_end(start) - start);
 		doc.get_token_types(start, types);
-		foreach (k, type : types) test::eq(type.ordinal, whole[start + k].ordinal);
+		foreach (offset, type : types) test::eq(type.ordinal, whole[start + offset].ordinal);
 	}
 }
 
@@ -307,4 +307,87 @@ fn void deleting_the_last_lines_leaves_no_blank_one() @test
 	doc.outdent_block();
 	doc.step_history(is_undo: true);
 	test::eq(doc.table.get_text(), "one\r\n\r\ntwo\r\nthree");
+}
+
+fn void type_text(Document* doc, String text)
+{
+	foreach (c : text)
+	{
+		if (c == '\n')
+		{
+			doc.handle_enter();
+			continue;
+		}
+		doc.insert_char(string::tformat("%c", c));
+	}
+}
+
+fn void check_history(Document* doc, String[] texts)
+{
+	foreach_r (text : texts[..^2])
+	{
+		doc.step_history(is_undo: true);
+		test::eq(doc.table.get_text(), text);
+		check_line_index(doc);
+	}
+	foreach (text : texts[1..])
+	{
+		doc.step_history(is_undo: false);
+		test::eq(doc.table.get_text(), text);
+		check_line_index(doc);
+	}
+}
+
+fn void typing_is_undone_by_words() @test => @pool()
+{
+	Document doc;
+	new_document(&doc, "");
+	defer doc.free();
+	type_text(&doc, "one two  three\nfour");
+	check_history(&doc, { "", "one", "one two", "one two  ", "one two  three", "one two  three\nfour" });
+	test::eq(doc.primary_cursor().pos, doc.table.len());
+}
+
+fn void moving_the_cursor_ends_an_undo_step() @test => @pool()
+{
+	Document doc;
+	new_document(&doc, "");
+	defer doc.free();
+	type_text(&doc, "abcd");
+	check_history(&doc, { "", "abcd" });
+	doc.set_cursor(0);
+	type_text(&doc, "x");
+	doc.set_cursor(3);
+	type_text(&doc, "yz");
+	check_history(&doc, { "", "abcd", "xabcd", "xabyzcd" });
+}
+
+fn void deleting_is_undone_as_a_whole() @test => @pool()
+{
+	Document doc;
+	new_document(&doc, "");
+	defer doc.free();
+	type_text(&doc, "abcdef");
+	for (int count = 0; count < 2; count++) doc.delete_to(&get_prev_char_pos, DELETE_LEFT);
+	doc.set_cursor(0);
+	for (int count = 0; count < 2; count++) doc.delete_to(&get_next_char_pos, DELETE_RIGHT);
+	type_text(&doc, "z");
+	check_history(&doc, { "", "abcdef", "abcd", "cd", "zcd" });
+	doc.step_history(is_undo: true);
+	type_text(&doc, "k");
+	doc.step_history(is_undo: true);
+	test::eq(doc.table.get_text(), "cd");
+}
+
+fn void brackets_and_cursors_keep_their_undo_steps() @test => @pool()
+{
+	Document doc;
+	new_document(&doc, "a\nb");
+	defer doc.free();
+	doc.set_cursor(1);
+	doc.add_cursor_vertical(above: false);
+	type_text(&doc, "(xy) z");
+	test::eq(doc.table.get_text(), "a(xy) z\nb(xy) z");
+	check_history(&doc, { "a\nb", "a(xy)\nb(xy)", "a(xy) z\nb(xy) z" });
+	test::eq(doc.cursors.len(), 2);
 }

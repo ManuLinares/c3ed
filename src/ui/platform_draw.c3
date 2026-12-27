@@ -83,8 +83,6 @@ fn void? init_canvas() @private
 	canvas.vertices.init(mem, 4096);
 }
 
-fn void free_canvas() @private => canvas.vertices.free();
-
 fn uint? link_program() @private
 {
 	uint program = gl::createProgram();

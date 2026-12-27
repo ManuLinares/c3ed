@@ -6,7 +6,6 @@ const double HOVER_DELAY = 0.4;
 const sz MAX_SUGGESTIONS = 60;
 const String NO_SERVER = "NO LANGUAGE SERVER FOR THIS FILE";
 
-<* What a popup shows. *>
 struct PopupText
 {
 	String text;
@@ -95,11 +94,11 @@ fn void Autocomplete.add(&self, Suggestion item)
 <* Drops the suggestions that no longer fit what was typed. *>
 fn void Autocomplete.narrow(&self, BytePos start, String prefix)
 {
-	foreach_r (i, &item : self.list.items)
+	foreach_r (idx, &item : self.list.items)
 	{
 		if (item.start == start && starts_with_ignore_case(item.label, prefix)) continue;
 		item.free();
-		self.list.items.remove_at(i);
+		self.list.items.remove_at(idx);
 	}
 	self.is_active = self.list.items.len() > 0;
 	self.list.ensure_visible();
@@ -219,10 +218,14 @@ fn void HoverPopup.clear(&self)
 	self.due_time = 0;
 }
 
-<* Suggests completions for the word at the cursor. Unless `is_forced`, only once enough of it is typed. *>
-fn void Editor.suggest(&self, bool is_forced = false)
+<*
+ Suggests completions for the word at the cursor. Unless `is_forced`, only once enough of it is typed.
+
+ @param [&inout] editor
+*>
+fn void suggest(Editor* editor, bool is_forced = false)
 {
-	Document* doc = self.active_doc();
+	Document* doc = editor.active_doc();
 	PieceTable* table = &doc.table;
 	BytePos cursor = doc.primary_cursor().pos;
 	BytePos start = get_word_start(table, cursor);
@@ -233,20 +236,20 @@ fn void Editor.suggest(&self, bool is_forced = false)
 	bool is_number = table.char_at(start).is_digit();
 	if (!is_forced && (is_number || (cursor - start < 2 && !is_member && !is_scope)))
 	{
-		self.close_suggestions();
+		editor.close_suggestions();
 		return;
 	}
 
-	self.autocomplete.tab_index = self.active_tab_index;
-	self.autocomplete.cursor = cursor;
-	self.autocomplete.text_len = table.len();
-	if (self.lsp.request_at(COMPLETION, doc, cursor))
+	editor.autocomplete.tab_index = editor.active_tab_index;
+	editor.autocomplete.cursor = cursor;
+	editor.autocomplete.text_len = table.len();
+	if (request_at(&editor.lsp, COMPLETION, doc, cursor))
 	{
-		self.autocomplete.narrow(start, table.get_slice(start, cursor));
+		editor.autocomplete.narrow(start, table.get_slice(start, cursor));
 		return;
 	}
-	self.autocomplete.clear();
-	if (cursor > start || is_forced) self.autocomplete.add_words(table, start, cursor);
+	editor.autocomplete.clear();
+	if (cursor > start || is_forced) editor.autocomplete.add_words(table, start, cursor);
 }
 
 fn void Editor.close_suggestions(&self)
@@ -256,16 +259,20 @@ fn void Editor.close_suggestions(&self)
 	self.autocomplete.clear();
 }
 
-<* Asks for the documentation of the selected suggestion, unless it is known or on its way. *>
-fn void Editor.resolve_suggestion(&self)
+<*
+ Asks for the documentation of the selected suggestion, unless it is known or on its way.
+
+ @param [&inout] editor
+*>
+fn void resolve_suggestion(Editor* editor)
 {
-	if (!self.autocomplete.is_active) return;
-	Suggestion* item = self.autocomplete.list.get_selected();
+	if (!editor.autocomplete.is_active) return;
+	Suggestion* item = editor.autocomplete.list.get_selected();
 	if (item.is_resolved || !item.data) return;
-	int pending = self.lsp.pending[LspRequest.RESOLVE.ordinal];
+	int pending = editor.lsp.pending[LspRequest.RESOLVE.ordinal];
 	if (pending && pending == item.resolve_id) return;
-	self.lsp.request(RESOLVE, (CompletionItem){ .label = item.label, .kind = item.kind, .detail = item.detail, .data = item.data });
-	item.resolve_id = self.lsp.last_id;
+	send_request(&editor.lsp, RESOLVE, (CompletionItem){ .label = item.label, .kind = item.kind, .detail = item.detail, .data = item.data });
+	item.resolve_id = editor.lsp.last_id;
 }
 
 fn void Autocomplete.set_info(&self, int resolve_id, String markdown)
@@ -312,14 +319,15 @@ fn void Editor.show_completion(&self, CompletionItem[] items)
 <*
  Puts the selected suggestion in the text.
 
+ @param [&inout] editor
  @return "False if it was already typed"
 *>
-fn bool Editor.accept_suggestion(&self)
+fn bool accept_suggestion(Editor* editor)
 {
-	Suggestion* item = self.autocomplete.list.get_selected();
-	Document* doc = self.active_doc();
+	Suggestion* item = editor.autocomplete.list.get_selected();
+	Document* doc = editor.active_doc();
 	Cursor* cursor = doc.primary_cursor();
-	defer self.close_suggestions();
+	defer editor.close_suggestions();
 
 	List{SnippetStop} stops;
 	stops.tinit();
@@ -336,18 +344,18 @@ fn bool Editor.accept_suggestion(&self)
 
 	bool has_final_stop = stops[^1].number == 0;
 	if (!has_final_stop) stops.push({ .start = text.len });
-	self.snippet.add(stops.array_view(), item.start, doc.table.len(), self.active_tab_index);
-	self.goto_next_stop();
-	self.request_signature();
+	editor.snippet.add(stops.array_view(), item.start, doc.table.len(), editor.active_tab_index);
+	editor.goto_next_stop();
+	request_signature(editor);
 	return true;
 }
 
-fn void Editor.request_signature(&self)
+fn void request_signature(Editor* editor)
 {
-	Document* doc = self.active_doc();
-	self.signature.tab_index = self.active_tab_index;
-	self.signature.cursor = doc.primary_cursor().pos;
-	self.lsp.request_at(SIGNATURE, doc, self.signature.cursor);
+	Document* doc = editor.active_doc();
+	editor.signature.tab_index = editor.active_tab_index;
+	editor.signature.cursor = doc.primary_cursor().pos;
+	request_at(&editor.lsp, SIGNATURE, doc, editor.signature.cursor);
 }
 
 fn void Editor.close_signature(&self)
@@ -391,88 +399,98 @@ fn void Editor.close_hover(&self)
 	self.hover.clear();
 }
 
-<* Asks about the word under the mouse once it rests there. *>
-fn void Editor.update_hover(&self, LayoutMetrics* lm)
+<*
+ Asks about the word under the mouse once it rests there.
+
+ @param [&inout] editor
+*>
+fn void update_hover(Editor* editor, LayoutMetrics* lm)
 {
 	GfxPoint mouse = platform::get_mouse_pos();
-	Tab* tab = self.active_tab();
-	bool has_moved = mouse != self.hover.mouse;
-	self.hover.mouse = mouse;
+	Tab* tab = editor.active_tab();
+	bool has_moved = mouse != editor.hover.mouse;
+	editor.hover.mouse = mouse;
 
 	BytePos pos = -1;
 	BytePos word_start = -1;
-	if (self.modal.kind == NONE && !self.mouse_down && lm.editor_rect.contains_point(mouse))
+	if (editor.modal.kind == NONE && !editor.mouse_down && lm.editor_rect.contains_point(mouse))
 	{
-		// The character under the mouse, not the gap next to it.
+		// The character under the mouse.
 		pos = tab.get_text_pos({ mouse.x - lm.char_width / 2, mouse.y }, lm);
 		if (is_word_char(tab.doc.table.char_at(pos))) word_start = get_word_bounds(&tab.doc.table, pos).start;
 	}
-	if (word_start != self.hover.word_start)
+	if (word_start != editor.hover.word_start)
 	{
-		self.close_hover();
-		self.hover.word_start = word_start;
-		self.hover.pos = pos;
-		if (has_moved && word_start >= 0) self.hover.due_time = platform::get_time() + HOVER_DELAY;
+		editor.close_hover();
+		editor.hover.word_start = word_start;
+		editor.hover.pos = pos;
+		if (has_moved && word_start >= 0) editor.hover.due_time = platform::get_time() + HOVER_DELAY;
 	}
-	if (self.hover.due_time && platform::get_time() >= self.hover.due_time)
+	if (editor.hover.due_time && platform::get_time() >= editor.hover.due_time)
 	{
-		self.hover.due_time = 0;
-		self.lsp.request_at(HOVER, &tab.doc, self.hover.pos);
+		editor.hover.due_time = 0;
+		request_at(&editor.lsp, HOVER, &tab.doc, editor.hover.pos);
 	}
 }
 
-<* Updates or closes what is shown after the text or the cursor changed. *>
-fn void Editor.update_assist(&self, LayoutMetrics* lm)
+<*
+ Updates or closes what is shown after the text or the cursor changed.
+
+ @param [&inout] editor
+*>
+fn void update_assist(Editor* editor, LayoutMetrics* lm)
 {
-	Document* doc = self.active_doc();
+	Document* doc = editor.active_doc();
 	BytePos cursor = doc.primary_cursor().pos;
-	bool has_modal = self.modal.kind != NONE;
+	bool has_modal = editor.modal.kind != NONE;
 
-	bool has_suggestions = self.autocomplete.is_active || self.lsp.pending[LspRequest.COMPLETION.ordinal];
-	if (has_suggestions && (has_modal || self.autocomplete.tab_index != self.active_tab_index))
+	bool has_suggestions = editor.autocomplete.is_active || editor.lsp.pending[LspRequest.COMPLETION.ordinal];
+	bool has_moved = editor.autocomplete.cursor != cursor;
+	bool has_typed = has_moved && editor.autocomplete.text_len != doc.table.len();
+	if (has_suggestions && (has_modal || editor.autocomplete.tab_index != editor.active_tab_index || (has_moved && !has_typed)))
 	{
-		self.close_suggestions();
+		editor.close_suggestions();
 	}
-	else if (has_suggestions && self.autocomplete.cursor != cursor)
+	else if (has_suggestions && has_typed)
 	{
-		self.autocomplete.text_len != doc.table.len() ? self.suggest() : self.close_suggestions();
+		suggest(editor);
 	}
-	self.resolve_suggestion();
+	resolve_suggestion(editor);
 
-	bool has_signature = self.signature.is_active || self.lsp.pending[LspRequest.SIGNATURE.ordinal];
-	if (has_signature && (has_modal || self.signature.tab_index != self.active_tab_index))
+	bool has_signature = editor.signature.is_active || editor.lsp.pending[LspRequest.SIGNATURE.ordinal];
+	if (has_signature && (has_modal || editor.signature.tab_index != editor.active_tab_index))
 	{
-		self.close_signature();
+		editor.close_signature();
 	}
-	else if (has_signature && self.signature.cursor != cursor)
+	else if (has_signature && editor.signature.cursor != cursor)
 	{
-		self.request_signature();
+		request_signature(editor);
 	}
-	bool is_in_snippet = !has_modal && self.snippet.tab_index == self.active_tab_index && self.snippet.contains(cursor, doc.table.len());
-	if (!is_in_snippet) self.snippet.stops.clear();
-	self.update_hover(lm);
+	bool is_in_snippet = !has_modal && editor.snippet.tab_index == editor.active_tab_index && editor.snippet.contains(cursor, doc.table.len());
+	if (!is_in_snippet) editor.snippet.stops.clear();
+	update_hover(editor, lm);
 }
 
-fn void Editor.goto_definition(&self)
+fn void goto_definition(Editor* editor)
 {
-	Document* doc = self.active_doc();
-	if (!self.lsp.request_at(DEFINITION, doc, doc.primary_cursor().pos)) self.show_status(NO_SERVER);
+	Document* doc = editor.active_doc();
+	if (!request_at(&editor.lsp, DEFINITION, doc, doc.primary_cursor().pos)) editor.show_status(NO_SERVER);
 }
 
-fn void Editor.format(&self)
+fn void format_active_doc(Editor* editor)
 {
-	if (!self.lsp.request_format(self.active_doc())) self.show_status(NO_SERVER);
+	if (!request_format(&editor.lsp, editor.active_doc())) editor.show_status(NO_SERVER);
 }
 
 <* Applies the edits to the document that asked for them, unless it has changed since. *>
-fn void Editor.apply_format(&self, int id, TextEdit[] edits, LayoutMetrics* lm)
+fn void apply_format(Editor* editor, int id, TextEdit[] edits, LayoutMetrics* lm)
 {
 	if (!edits)
 	{
-		self.show_status("NOTHING FORMATTED");
+		editor.show_status("NOTHING FORMATTED");
 		return;
 	}
-	foreach (&tab : self.tabs)
+	foreach (&tab : editor.tabs)
 	{
 		Document* doc = &tab.doc;
 		if (doc.format_id != id) continue;
@@ -483,18 +501,18 @@ fn void Editor.apply_format(&self, int id, TextEdit[] edits, LayoutMetrics* lm)
 	}
 }
 
-fn void Editor.goto_next_symbol(&self, LayoutMetrics* lm)
+fn void goto_next_symbol(Editor* editor, LayoutMetrics* lm)
 {
-	Tab* tab = self.active_tab();
-	if (!self.modal.outline.len()) return;
+	Tab* tab = editor.active_tab();
+	if (!editor.modal.outline.len()) return;
 	int line = tab.doc.get_line(tab.doc.primary_cursor().pos);
-	OutlineItem* target = &self.modal.outline[0];
-	foreach (&item : self.modal.outline)
+	OutlineItem* target = &editor.modal.outline[0];
+	foreach (&item : editor.modal.outline)
 	{
 		if (item.position.line <= line) continue;
 		target = item;
 		break;
 	}
 	tab.goto_pos(tab.doc.get_pos_from_lsp(target.position), lm);
-	self.reset_cursor_blink();
+	editor.reset_cursor_blink();
 }

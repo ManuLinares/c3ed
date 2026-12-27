@@ -10,7 +10,9 @@ enum ModalKind : (bool is_search, bool has_list, bool is_question)
 	QUICK_OPEN          { false, true, false },
 	GOTO_LINE           { false, false, false },
 	SYMBOL_OUTLINE      { false, true, false },
+	SHORTCUTS           { false, true, false },
 	SAVE_AS             { false, false, false },
+	RENAME              { false, false, false },
 	CONFIRM_EXIT        { false, false, true },
 	CONFIRM_CLOSE_TAB   { false, false, true },
 	CONFIRM_DISK_RELOAD { false, false, true }
@@ -22,7 +24,8 @@ enum HoverTarget
 	CASE_TOGGLE,
 	YES,
 	NO,
-	CANCEL
+	CANCEL,
+	PANEL_BUTTON
 }
 
 <* In the order on screen. *>
@@ -34,12 +37,16 @@ struct PickerItem
 	String target_path;
 	int line;
 	int col;
+	<* The keys of `command`. *>
+	String keys;
+	EditorCommand command;
 }
 
 fn void PickerItem.free(&self)
 {
 	self.label.free(mem);
 	self.target_path.free(mem);
+	self.keys.free(mem);
 }
 
 struct OutlineItem
@@ -65,6 +72,7 @@ struct ModalState
 	TextInputWidget input;
 	TextInputWidget replace_input;
 	int focus_field;
+	String old_name;
 
 	bool search_case_sensitive;
 	sz cached_match_count;
@@ -99,9 +107,15 @@ fn void ModalState.free(&self)
 	self.picker.items.free();
 	self.clear_outline();
 	self.outline.free();
+	self.old_name.free(mem);
 }
 
-<* Opens a question with `choice` selected. *>
+fn void ModalState.set_old_name(&self, String name)
+{
+	self.old_name.free(mem);
+	self.old_name = name.copy(mem);
+}
+
 fn void ModalState.ask(&self, ModalKind kind, HoverTarget choice)
 {
 	self.kind = kind;
@@ -113,16 +127,15 @@ fn void ModalState.move_choice(&self, int step)
 {
 	int count = QUESTION_BUTTONS.len;
 	int index = step > 0 ? -1 : count;
-	foreach (int i, button : QUESTION_BUTTONS)
+	foreach (int idx, button : QUESTION_BUTTONS)
 	{
-		if (button == self.choice) index = i;
+		if (button == self.choice) index = idx;
 	}
 	self.choice = QUESTION_BUTTONS[(index + step + count) % count];
 }
 
 fn void ModalState.close(&self) => self.kind = NONE;
 
-<* The input that has the focus. *>
 fn TextInputWidget* ModalState.active_input(&self)
 {
 	return self.kind == REPLACE && self.focus_field == 1 ? &self.replace_input : &self.input;
@@ -217,60 +230,68 @@ fn void ModalState.update_cached_search_matches(&self, Document* doc) => @pool()
 	foreach (pos : matches[:min(matches.len, MAX_MATCH_MARKS)]) self.cached_match_lines.push(doc.get_line(pos));
 }
 
-<* Selects the first match at or after `from`, going around the end of the document. *>
-fn void ModalState.find_from(&self, Tab* tab, BytePos from, LayoutMetrics* lm)
+<*
+ Selects the first match at or after `from`, going around the end of the document.
+
+ @param [&in] modal
+*>
+fn void find_from(ModalState* modal, Tab* tab, BytePos from, LayoutMetrics* lm)
 {
-	String query = self.input.view();
-	BytePos? found = tab.doc.table.find_forward(from, query, self.search_case_sensitive);
-	if (catch found) found = tab.doc.table.find_forward(0, query, self.search_case_sensitive);
+	String query = modal.input.view();
+	BytePos? found = tab.doc.table.find_forward(from, query, modal.search_case_sensitive);
+	if (catch found) found = tab.doc.table.find_forward(0, query, modal.search_case_sensitive);
 	if (try found) tab.select_match(found, query.len, lm);
 }
 
-<* Selects the match at the cursor or the next one. *>
-fn void ModalState.find_from_current(&self, Tab* tab, LayoutMetrics* lm)
+<*
+ Selects the match at the cursor or the next one.
+
+ @param [&in] modal
+*>
+fn void find_from_current(ModalState* modal, Tab* tab, LayoutMetrics* lm)
 {
-	self.find_from(tab, tab.doc.primary_cursor().sel_start(), lm);
+	find_from(modal, tab, tab.doc.primary_cursor().sel_start(), lm);
 }
 
 <* Selects the next match, or the previous one, going around the end of the document. *>
-fn void ModalState.find_next(&self, Tab* tab, LayoutMetrics* lm, bool reverse = false)
+fn void find_next(ModalState* modal, Tab* tab, LayoutMetrics* lm, bool reverse = false)
 {
 	Document* doc = &tab.doc;
 	if (!reverse)
 	{
-		self.find_from(tab, doc.primary_cursor().sel_end(), lm);
+		find_from(modal, tab, doc.primary_cursor().sel_end(), lm);
 		return;
 	}
-	String query = self.input.view();
-	BytePos? found = doc.table.find_backward(doc.primary_cursor().sel_start() - 1, query, self.search_case_sensitive);
-	if (catch found) found = doc.table.find_backward(doc.table.len(), query, self.search_case_sensitive);
+	String query = modal.input.view();
+	BytePos? found = doc.table.find_backward(doc.primary_cursor().sel_start() - 1, query, modal.search_case_sensitive);
+	if (catch found) found = doc.table.find_backward(doc.table.len(), query, modal.search_case_sensitive);
 	if (try found) tab.select_match(found, query.len, lm);
 }
 
 <* Replaces the selection if it is a match, then selects the next match. *>
-fn void ModalState.replace_next(&self, Tab* tab, LayoutMetrics* lm)
+fn void replace_next(ModalState* modal, Tab* tab, LayoutMetrics* lm)
 {
 	Document* doc = &tab.doc;
-	String query = self.input.view();
+	String query = modal.input.view();
 	if (!query) return;
 	Cursor* cur = doc.primary_cursor();
 	String selected = doc.table.get_slice(cur.sel_start(), cur.sel_end());
-	if (is_same_text(selected, query, self.search_case_sensitive))
+	if (is_same_text(selected, query, modal.search_case_sensitive))
 	{
 		doc.@transaction()
 		{
-			doc.edit_at_cursor(cur, cur.sel_start(), cur.sel_end(), self.replace_input.view());
+			doc.edit_at_cursor(cur, cur.sel_start(), cur.sel_end(), modal.replace_input.view());
 		};
 	}
-	self.find_next(tab, lm);
-	self.update_cached_search_matches(doc);
+	find_next(modal, tab, lm);
+	modal.update_cached_search_matches(doc);
 }
 
-fn void ModalState.replace_all(&self, Tab* tab, LayoutMetrics* lm) => @pool()
+fn void replace_all(ModalState* modal, Tab* tab, LayoutMetrics* lm) => @pool()
 {
 	Document* doc = &tab.doc;
-	String query = self.input.view();
-	BytePos[] matches = doc.table.find_all(query, self.search_case_sensitive);
+	String query = modal.input.view();
+	BytePos[] matches = doc.table.find_all(query, modal.search_case_sensitive);
 	if (!matches) return;
 
 	String text = doc.table.get_text();
@@ -280,7 +301,7 @@ fn void ModalState.replace_all(&self, Tab* tab, LayoutMetrics* lm) => @pool()
 	foreach (pos : matches)
 	{
 		replaced.append(text[last_end:pos - last_end]);
-		replaced.append(self.replace_input.view());
+		replaced.append(modal.replace_input.view());
 		last_end = pos + query.len;
 	}
 
@@ -290,7 +311,7 @@ fn void ModalState.replace_all(&self, Tab* tab, LayoutMetrics* lm) => @pool()
 		Cursor* cur = doc.primary_cursor();
 		cur.move_to(cur.pos);
 	};
-	self.update_cached_search_matches(doc);
+	modal.update_cached_search_matches(doc);
 	tab.ensure_cursor_visible(lm);
 }
 
@@ -324,7 +345,9 @@ fn void ModalState.show_best(&self, List{ScoredPickerItem}* candidates, sz max_i
 			.label = item.label.copy(mem),
 			.target_path = item.target_path.copy(mem),
 			.line = item.line,
-			.col = item.col
+			.col = item.col,
+			.keys = item.keys.copy(mem),
+			.command = item.command
 		});
 	}
 }
@@ -334,7 +357,7 @@ fn void ModalState.show_best(&self, List{ScoredPickerItem}* candidates, sz max_i
 
  @return "False if none fits the rest of `query`"
 *>
-fn bool ModalState.show_directory(&self, String query)
+fn bool show_directory(ModalState* modal, String query)
 {
 	String directory = string::tformat("%s/", query);
 	String filter;
@@ -363,18 +386,18 @@ fn bool ModalState.show_directory(&self, String query)
 		String shown = string::tformat("%s%s%s", directory, name, is_directory ? "/" : "");
 		candidates.push({ { .label = shown, .target_path = shown }, score });
 	}
-	self.show_best(&candidates, max_items: 100);
+	modal.show_best(&candidates, max_items: 100);
 	return candidates.len() > 0;
 }
 
-fn void ModalState.update_quick_open_results(&self, Workspace* workspace) => @pool()
+fn void update_quick_open_results(ModalState* modal, Workspace* workspace) => @pool()
 {
-	self.clear_picker();
-	String query = self.input.view().trim();
+	modal.clear_picker();
+	String query = modal.input.view().trim();
 	bool is_path = query.starts_with("~") || query.starts_with(".") || query.contains_char('/') || query.contains_char('\\');
-	if (is_path && self.show_directory(query)) return;
+	if (is_path && show_directory(modal, query)) return;
 
-	workspace.ensure_files();
+	ensure_files(workspace);
 	query = query.to_lower_tcopy();
 	List{ScoredPickerItem} candidates;
 	candidates.tinit(workspace.files.len());
@@ -383,16 +406,16 @@ fn void ModalState.update_quick_open_results(&self, Workspace* workspace) => @po
 		int score = score_quick_open_match(filepath, query);
 		if (score) candidates.push({ { .label = filepath, .target_path = filepath }, score });
 	}
-	self.show_best(&candidates, max_items: 100);
+	modal.show_best(&candidates, max_items: 100);
 }
 
-fn void ModalState.update_grep_results(&self, Workspace* workspace) => @pool()
+fn void update_grep_results(ModalState* modal, Workspace* workspace) => @pool()
 {
-	self.clear_picker();
-	String query = self.input.view().to_lower_tcopy();
+	modal.clear_picker();
+	String query = modal.input.view().to_lower_tcopy();
 	if (!query) return;
 
-	workspace.ensure_files();
+	ensure_files(workspace);
 	List{ScoredPickerItem} candidates;
 	candidates.tinit(MAX_GREP_MATCHES);
 	foreach (filepath : workspace.files)
@@ -400,7 +423,7 @@ fn void ModalState.update_grep_results(&self, Workspace* workspace) => @pool()
 		if (candidates.len() == MAX_GREP_MATCHES) break;
 		add_grep_matches(&candidates, filepath, query);
 	}
-	self.show_best(&candidates, max_items: 200);
+	modal.show_best(&candidates, max_items: 200);
 }
 
 <* The content of a file in `mem`, unless its start looks binary. *>
@@ -460,6 +483,25 @@ fn void ModalState.add_to_outline(&self, DocumentSymbol[] symbols)
 		self.outline.push({ .name = symbol.name.copy(mem), .kind = symbol.kind, .position = symbol.selection_range.start });
 		self.add_to_outline(symbol.children);
 	}
+}
+
+<* Lists the commands whose name or keys fit what was typed. *>
+fn void ModalState.update_shortcut_results(&self) => @pool()
+{
+	self.clear_picker();
+	String query = self.input.view().trim().to_lower_tcopy();
+	List{ScoredPickerItem} candidates;
+	candidates.tinit(EditorCommand::len);
+	foreach (command : EditorCommand::values)
+	{
+		if (command == NONE) continue;
+		String keys = config::get_shortcut_text(command);
+		int title_fit = score_match(command.title.to_lower_tcopy(), query, whole: 1000, start: 500, part: 200, letters: 50);
+		int keys_fit = score_match(keys.to_lower_tcopy(), query, whole: 1000, start: 400, part: 300, letters: 0);
+		int score = max(title_fit, keys_fit);
+		if (score) candidates.push({ { .label = command.title, .keys = keys, .command = command }, score });
+	}
+	self.show_best(&candidates, max_items: EditorCommand::len);
 }
 
 fn String get_symbol_tag(SymbolKind kind) @private

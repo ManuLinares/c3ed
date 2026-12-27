@@ -110,10 +110,11 @@ fn void PieceTable.begin_transaction(&self, List{Cursor}* cursors)
 }
 
 <*
+ @param joins : "Undo it together with the one before, which must exist"
  @require self.active_transaction != null
  @return "True if the transaction changed the text"
 *>
-fn bool PieceTable.end_transaction(&self, List{Cursor}* cursors)
+fn bool PieceTable.end_transaction(&self, List{Cursor}* cursors, bool joins = false)
 {
 	UndoTransaction* transaction = self.active_transaction;
 	self.active_transaction = null;
@@ -123,8 +124,20 @@ fn bool PieceTable.end_transaction(&self, List{Cursor}* cursors)
 		return false;
 	}
 	self.clear_history(&self.redo_stack);
+	if (joins)
+	{
+		UndoTransaction* previous = self.undo_stack[^1];
+		previous.mutations.add_all(&transaction.mutations);
+		transaction.mutations.clear();
+		self.free_transaction(transaction);
+		transaction = previous;
+		transaction.cursors_after.clear();
+	}
+	else
+	{
+		self.undo_stack.push(transaction);
+	}
 	transaction.cursors_after.add_all(cursors);
-	self.undo_stack.push(transaction);
 	return true;
 }
 
@@ -282,7 +295,9 @@ fn void PieceTable.replace_range(&self, BytePos start, BytePos end, String text)
 *>
 fn bool PieceTable.step_history(&self, List{Cursor}* cursors, bool is_undo)
 {
-	UndoTransaction*? transaction = is_undo ? self.undo_stack.pop() : self.redo_stack.pop();
+	List{UndoTransaction*}* from = is_undo ? &self.undo_stack : &self.redo_stack;
+	List{UndoTransaction*}* to = is_undo ? &self.redo_stack : &self.undo_stack;
+	UndoTransaction*? transaction = from.pop();
 	if (catch transaction) return false;
 
 	if (is_undo)
@@ -304,7 +319,7 @@ fn bool PieceTable.step_history(&self, List{Cursor}* cursors, bool is_undo)
 
 	cursors.clear();
 	cursors.add_all(is_undo ? &transaction.cursors_before : &transaction.cursors_after);
-	is_undo ? self.redo_stack.push(transaction) : self.undo_stack.push(transaction);
+	to.push(transaction);
 	return true;
 }
 

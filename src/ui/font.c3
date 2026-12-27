@@ -1,14 +1,13 @@
 module c3ed::font;
 import std, stb_truetype, c3ed;
 
-const char[] EMBEDDED_FONT_GZ = $embed("../deps/IntoneMonoNerdFontMono-Regular.ttf.gz");
+const char[] EMBEDDED_FONT_GZ = $embed("../../deps/IntoneMonoNerdFontMono-Regular.ttf.gz");
 
 const int FONT_SIZE       = 20;
 const int LINE_HEIGHT     = 20;
 const int VERTICAL_OFFSET = -1;
 
 const Char32 TAB_SYMBOL @private = 0x00BB;
-const Char32 TAB_ARROW @private = 0x2192;
 
 const String[*] FALLBACK_FONTS @private = {
 	"/usr/share/fonts/TTF/DejaVuSans.ttf",
@@ -245,7 +244,7 @@ fn void draw_char(Char32 codepoint, int x, int y, Color tint)
 fn void draw_tab_guide(int x, int y, int columns, Color tint)
 {
 	for (int column = 0; column < columns - 1; column++) draw_char('-', x + column * char_width, y, tint);
-	draw_char(TAB_ARROW, x + (columns - 1) * char_width, y, tint);
+	draw_char('>', x + (columns - 1) * char_width, y, tint);
 }
 
 fn void draw_text(String text, int x, int y, Color tint)

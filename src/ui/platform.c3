@@ -16,6 +16,7 @@ Clock start_time @private;
 Clock frame_start @private;
 NanoDuration frame_time @private;
 
+GfxMouseIcon mouse_icon @private;
 bool[gfx::GFX_KEYS] repeated_keys @private;
 List{Char32} typed_chars @private;
 float wheel @private;
@@ -44,13 +45,6 @@ fn void? init_window(int width, int height, String title)
 	gfx::set_event_callback(MOUSE_SCROLL, &on_mouse_scroll);
 	gfx::set_event_callback(CLIPBOARD_RECEIVED, &on_clipboard_received);
 	start_time = frame_start = clock::now();
-}
-
-fn void close_window()
-{
-	free_canvas();
-	typed_chars.free();
-	gfx::finalize();
 }
 
 <* True once per close request. *>
@@ -166,6 +160,14 @@ fn void on_mouse_scroll(GfxEvent* event) @private
 }
 
 fn GfxPoint get_mouse_pos() => window.get_mouse();
+
+fn void set_mouse_icon(GfxMouseIcon icon)
+{
+	if (icon == mouse_icon) return;
+	mouse_icon = icon;
+	window.set_mouse_standard(icon);
+}
+
 fn float get_mouse_wheel() => wheel;
 fn bool is_key_pressed_or_repeat(Key key) => is_key_pressed(key) || repeated_keys[key];
 fn bool is_shift_down() => is_key_down(SHIFT_L) || is_key_down(SHIFT_R);

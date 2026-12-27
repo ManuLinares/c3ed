@@ -135,12 +135,42 @@ fn TextRange get_word_bounds(PieceTable* table, BytePos pos)
 	return { start, end };
 }
 
+<* What an edit does, which decides if it is undone with the one before. *>
+enum EditKind
+{
+	OTHER,
+	TYPE,
+	<* An Enter or a pair of brackets, which typing goes on from. *>
+	TYPE_START,
+	FIRST_SPACE,
+	MORE_SPACES,
+	DELETE_LEFT,
+	DELETE_RIGHT
+}
+
+<* If `next` is undone together with `last`. A word goes with the space before it. *>
+fn bool joins_edit(EditKind last, EditKind next)
+{
+	switch (next)
+	{
+		case TYPE:         return last == TYPE || last == TYPE_START || last == FIRST_SPACE;
+		case MORE_SPACES:
+		case DELETE_LEFT:
+		case DELETE_RIGHT: return last == next || (next == MORE_SPACES && last == FIRST_SPACE);
+		default:           return false;
+	}
+}
+
 struct Document
 {
 	String filepath;
 	bool is_file_specified;
 	bool is_modified;
 	Time last_disk_mtime;
+	<* The copy of the unsaved text, if there is one. *>
+	String backup_path;
+	<* When to write the next copy, or 0 if nothing has changed since the last one. *>
+	double backup_due;
 
 	PieceTable table;
 	<* Never empty. *>
@@ -149,6 +179,7 @@ struct Document
 	List{LongToken} long_tokens;
 	<* Never empty. *>
 	List{Cursor} cursors;
+	EditKind last_edit;
 	GitDiffStore git;
 
 	<* The name the language server knows it by, or empty. *>
@@ -175,15 +206,19 @@ fn void Document.init(&self, String filepath, bool file_specified = false, char[
 	self.rebuild_line_index();
 }
 
-<* Replaces the text with the content of the file. If it cannot be read, the text stays. *>
-fn void? Document.reload(&self)
+<*
+ Replaces the text with the content of the file. If it cannot be read, the text stays.
+
+ @param [&inout] doc
+*>
+fn void? reload_document(Document* doc)
 {
-	char[] content = file::load(mem, self.filepath)!;
-	self.table.free();
-	self.table.init(mem, content);
-	self.rebuild_line_index();
-	self.is_modified = false;
-	self.git.update(self.filepath);
+	char[] content = file::load(mem, doc.filepath)!;
+	doc.table.free();
+	doc.table.init(mem, content);
+	doc.rebuild_line_index();
+	doc.is_modified = false;
+	update_git_marks(&doc.git, doc.filepath);
 }
 
 fn void Document.free(&self)
@@ -196,12 +231,12 @@ fn void Document.free(&self)
 	self.forget_server();
 	self.pending_edits.free();
 	self.filepath.free(mem);
+	self.backup_path.free(mem);
 	*self = {};
 }
 
 fn Cursor* Document.primary_cursor(&self) => &self.cursors[0];
 
-<* Moves the primary cursor. *>
 fn void Document.select(&self, BytePos anchor, BytePos pos)
 {
 	*self.primary_cursor() = { .pos = pos, .anchor = anchor, .target_col = self.get_col(pos) };
@@ -237,15 +272,15 @@ fn bool Document.is_selected(&self, BytePos start, BytePos end)
 }
 
 <* Copies the selections to the clipboard, one per line. *>
-fn void Document.copy_selection(&self)
+fn void copy_selection(Document* doc)
 {
 	DString text;
 	text.tinit();
-	foreach (&cur : self.cursors)
+	foreach (&cur : doc.cursors)
 	{
 		if (!cur.has_selection()) continue;
 		if (text.len()) text.append_char('\n');
-		text.append(self.table.get_slice(cur.sel_start(), cur.sel_end()));
+		text.append(doc.table.get_slice(cur.sel_start(), cur.sel_end()));
 	}
 	if (text.len()) platform::set_clipboard(text.str_view());
 }
@@ -365,9 +400,9 @@ fn void Document.normalize_cursors(&self, bool keeps_columns = false)
 <* Adds where the lines after each line break of `text` start. `text` is at `start` in the document. *>
 fn void add_line_starts(List{BytePos}* line_starts, String text, BytePos start) @local
 {
-	foreach (i, c : text)
+	foreach (idx, c : text)
 	{
-		if (c == '\n') line_starts.push(start + i + 1);
+		if (c == '\n') line_starts.push(start + idx + 1);
 	}
 }
 
@@ -544,12 +579,34 @@ fn void Document.edit(&self, BytePos start, BytePos end, String text)
 }
 
 <* Makes the edits of the body a single step to undo. A `return` in the body would leave it open. *>
-macro void Document.@transaction(&self; @body())
+macro void Document.@transaction(&self, EditKind kind = OTHER; @body())
 {
+	bool joins = joins_edit(self.get_last_edit(), kind);
 	self.table.begin_transaction(&self.cursors);
 	@body();
 	self.normalize_cursors();
-	if (self.table.end_transaction(&self.cursors)) self.is_modified = true;
+	if (self.table.end_transaction(&self.cursors, joins)) self.mark_modified();
+	self.last_edit = kind;
+}
+
+fn void Document.mark_modified(&self)
+{
+	self.is_modified = true;
+	self.backup_due = platform::get_time() + config::TIMING.backup_delay;
+}
+
+<* The kind of the last edit, or `OTHER` if the cursors have moved since. *>
+fn EditKind Document.get_last_edit(&self)
+{
+	UndoTransaction*? last = self.table.undo_stack.last();
+	if (catch last) return OTHER;
+	if (last.cursors_after.len() != self.cursors.len()) return OTHER;
+	foreach (idx, &cur : self.cursors)
+	{
+		Cursor* old = &last.cursors_after[idx];
+		if (cur.pos != old.pos || cur.anchor != old.anchor) return OTHER;
+	}
+	return self.last_edit;
 }
 
 <* Applies edits from the language server, which are in text order. The cursors stay at the same code. *>
@@ -583,11 +640,11 @@ fn sz get_reformatted_pos(String old_text, String new_text, sz pos) @local
 	{
 		if (!letter.is_space()) letters++;
 	}
-	foreach (i, letter : new_text)
+	foreach (idx, letter : new_text)
 	{
 		if (letter.is_space()) continue;
 		letters--;
-		if (!letters) return is_before_code ? i : i + 1;
+		if (!letters) return is_before_code ? idx : idx + 1;
 	}
 	return new_text.len;
 }
@@ -618,26 +675,26 @@ fn BytePos Document.get_pos_from_lsp(&self, LspPosition position)
 	BytePos start = self.get_line_start_of_line(line);
 	String text = self.get_line_text(line);
 	sz units = 0;
-	foreach (i, c : text)
+	foreach (idx, c : text)
 	{
-		if (units >= position.character && core::utf16_units_of_byte(c)) return start + i;
+		if (units >= position.character && core::utf16_units_of_byte(c)) return start + idx;
 		units += core::utf16_units_of_byte(c);
 	}
 	return start + text.len;
 }
 
 <* Runs the body for each cursor, from the last to the first. *>
-macro void Document.@mutate_cursors(&self; @body(Cursor* cur))
+macro void Document.@mutate_cursors(&self, EditKind kind = OTHER; @body(Cursor* cur))
 {
-	self.@transaction()
+	self.@transaction(kind)
 	{
 		sort::quicksort(&self.cursors, &compare_cursors);
-		foreach_r (i, &cur : self.cursors)
+		foreach_r (idx, &cur : self.cursors)
 		{
 			sz old_len = self.table.len();
 			@body(cur);
 			sz moved_by = self.table.len() - old_len;
-			foreach (&later : self.cursors.array_view()[i + 1..])
+			foreach (&later : self.cursors.array_view()[idx + 1..])
 			{
 				later.pos += moved_by;
 				later.anchor += moved_by;
@@ -707,10 +764,16 @@ fn void Document.insert_char(&self, String letter)
 	char closing = 0;
 	if (config::settings.auto_close_brackets)
 	{
-		if (try i = OPENING.index_of(letter)) closing = CLOSING[i];
+		if (try idx = OPENING.index_of(letter)) closing = CLOSING[idx];
+	}
+	EditKind kind = closing ? TYPE_START : TYPE;
+	if (letter == " ")
+	{
+		EditKind last = self.get_last_edit();
+		kind = last == FIRST_SPACE || last == MORE_SPACES ? MORE_SPACES : FIRST_SPACE;
 	}
 
-	self.@mutate_cursors(; cur)
+	self.@mutate_cursors(kind; cur)
 	{
 		BytePos start = cur.sel_start();
 		bool types_over = is_closing && !cur.has_selection() && self.table.char_at(start) == letter[0];
@@ -728,7 +791,7 @@ fn String Document.get_indent(&self, BytePos pos)
 
 fn void Document.handle_enter(&self)
 {
-	self.@mutate_cursors(; cur)
+	self.@mutate_cursors(TYPE_START; cur)
 	{
 		BytePos start = cur.sel_start();
 		BytePos end = cur.sel_end();
@@ -742,9 +805,9 @@ fn void Document.handle_enter(&self)
 }
 
 <* Deletes the selections. A cursor without one deletes up to where `move` goes. *>
-fn void Document.delete_to(&self, CursorMove move)
+fn void Document.delete_to(&self, CursorMove move, EditKind kind = OTHER)
 {
-	self.@mutate_cursors(; cur)
+	self.@mutate_cursors(kind; cur)
 	{
 		if (!cur.has_selection()) cur.pos = move(&self.table, cur.pos);
 		self.edit_at_cursor(cur, cur.sel_start(), cur.sel_end(), "");
@@ -911,9 +974,9 @@ fn void Document.add_cursor_vertical(&self, bool above)
 {
 	if (self.has_selection()) return;
 	sz count = self.cursors.len();
-	for (sz i = 0; i < count; i++)
+	for (sz idx = 0; idx < count; idx++)
 	{
-		Cursor cur = self.cursors[i];
+		Cursor cur = self.cursors[idx];
 		int line = self.get_line(cur.pos) + (above ? -1 : 1);
 		if (line < 0 || line >= self.get_total_lines()) continue;
 		BytePos pos = self.get_pos_from_line_col(line, cur.target_col);
@@ -935,8 +998,27 @@ fn BytePos? Document.find_unselected(&self, String query)
 fn void Document.step_history(&self, bool is_undo)
 {
 	if (!self.table.step_history(&self.cursors, is_undo)) return;
+	self.last_edit = OTHER;
 	self.rebuild_line_index();
-	self.is_modified = true;
+	self.mark_modified();
+}
+
+<* How much of `total` rows is above the first one on screen, up to 1 for the last page. *>
+fn float get_scroll_ratio(int first, int visible, int total) => min(1.0f, (float)first / max(1, total - visible));
+
+<* The thumb of a scrollbar for more rows than are visible. *>
+fn IntRect get_scroll_thumb(IntRect track, int first, int visible, int total)
+{
+	int height = max(config::LAYOUT_METRICS.scrollbar_min_thumb_h, track.height * visible / total);
+	int free_height = track.height - height;
+	return { track.x, track.y + (int)(free_height * get_scroll_ratio(first, visible, total)), track.width, height };
+}
+
+<* The first row on screen when a thumb that can move `free_height` is at `offset`. *>
+fn int get_dragged_row(int offset, int free_height, int visible, int total)
+{
+	float ratio = math::clamp((float)offset / max(1, free_height), 0.0f, 1.0f);
+	return (int)math::round(ratio * max(0, total - visible));
 }
 
 struct Tab
@@ -947,7 +1029,6 @@ struct Tab
 	int scroll_col;
 }
 
-<* @param [&in] lm *>
 fn void Tab.ensure_pos_visible(&self, BytePos pos, LayoutMetrics* lm)
 {
 	LineCol shown = self.doc.get_line_col(pos);
@@ -955,7 +1036,6 @@ fn void Tab.ensure_pos_visible(&self, BytePos pos, LayoutMetrics* lm)
 	self.scroll_col = math::clamp(self.scroll_col, shown.col - lm.visible_cols + 1, shown.col);
 }
 
-<* @param [&in] lm *>
 fn void Tab.ensure_cursor_visible(&self, LayoutMetrics* lm) => self.ensure_pos_visible(self.doc.primary_cursor().pos, lm);
 
 <*
@@ -965,8 +1045,7 @@ fn void Tab.ensure_cursor_visible(&self, LayoutMetrics* lm) => self.ensure_pos_v
 *>
 fn float Tab.get_scroll_ratio(&self, LayoutMetrics* lm)
 {
-	int max_scroll = max(1, self.doc.get_total_lines() - lm.visible_lines);
-	return min(1.0f, (float)self.scroll_line / max_scroll);
+	return get_scroll_ratio(self.scroll_line, lm.visible_lines, self.doc.get_total_lines());
 }
 
 <*
@@ -976,11 +1055,7 @@ fn float Tab.get_scroll_ratio(&self, LayoutMetrics* lm)
 *>
 fn IntRect Tab.get_scrollbar_thumb(&self, LayoutMetrics* lm)
 {
-	IntRect track = lm.scrollbar_rect;
-	int total_lines = self.doc.get_total_lines();
-	int height = max(config::LAYOUT_METRICS.scrollbar_min_thumb_h, track.height * lm.visible_lines / total_lines);
-	int free_height = track.height - height;
-	return { track.x, track.y + (int)(free_height * self.get_scroll_ratio(lm)), track.width, height };
+	return get_scroll_thumb(lm.scrollbar_rect, self.scroll_line, lm.visible_lines, self.doc.get_total_lines());
 }
 
 <*
@@ -1038,17 +1113,13 @@ fn void Tab.drag_minimap(&self, int y, LayoutMetrics* lm)
 fn void Tab.scroll_to_thumb(&self, int y, IntRect thumb, int track_height, LayoutMetrics* lm)
 {
 	if (y == thumb.y) return;
-	int max_scroll = max(0, self.doc.get_total_lines() - lm.visible_lines);
-	int free_height = max(1, track_height - thumb.height);
-	float ratio = (float)(y - lm.tab_bar_height) / free_height;
-	self.scroll_line = (int)math::round(math::clamp(ratio, 0.0f, 1.0f) * max_scroll);
+	self.scroll_line = get_dragged_row(y - lm.tab_bar_height, track_height - thumb.height, lm.visible_lines, self.doc.get_total_lines());
 }
 
-<* Reads the file again. *>
-fn void? Tab.reload(&self)
+fn void? reload_tab(Tab* tab)
 {
-	self.doc.reload()!;
-	self.scroll_line = min(self.scroll_line, self.doc.get_total_lines() - 1);
+	reload_document(&tab.doc)!;
+	tab.scroll_line = min(tab.scroll_line, tab.doc.get_total_lines() - 1);
 }
 
 <*
@@ -1073,14 +1144,12 @@ fn void Tab.goto(&self, int line, int col, LayoutMetrics* lm)
 	self.goto_pos(self.doc.get_pos_from_line_col(line, col), lm);
 }
 
-<* @param [&in] lm *>
 fn void Tab.goto_pos(&self, BytePos pos, LayoutMetrics* lm)
 {
 	self.doc.set_cursor(pos);
 	self.ensure_cursor_visible(lm);
 }
 
-<* @param [&in] lm *>
 fn void Tab.select_match(&self, BytePos start, sz len, LayoutMetrics* lm)
 {
 	self.doc.select(start, start + len);

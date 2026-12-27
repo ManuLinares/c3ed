@@ -1,14 +1,16 @@
 module c3ed;
-import std, lsp;
-
-Editor editor;
+import std, libc, lsp;
 
 const String WELCOME = `/* c3ed - Quick Reference
 
+    F1 / Ctrl+Shift+P    All shortcuts
     Ctrl+O / Ctrl+P      Quick open file / path navigator
     Ctrl+Shift+F         Workspace grep search
     Ctrl+Shift+R         Document symbol outline
     F12                  Go to definition
+    Shift+F12            Find references
+    Ctrl+Alt+-           Go back
+    F2                   Rename
     Ctrl+G               Go to line
 
     Ctrl+F / Ctrl+H      Find / Replace in file
@@ -18,6 +20,8 @@ const String WELCOME = `/* c3ed - Quick Reference
     Ctrl+F5              Run current file (c3c compile-run)
     Ctrl+Shift+B         Build project (c3c build)
     Ctrl+~               Toggle output / terminal panel
+    Ctrl+Shift+M         Toggle problems panel
+    F8                   Next problem
 
     Ctrl+Shift+Up/Down   Column multi-cursor
     Ctrl+D               Select next occurrence
@@ -36,10 +40,10 @@ fn int main(String[] args)
 }
 `;
 
-fn void Editor.update_list_picker(&self)
+fn void update_list_picker(Editor* editor)
 {
-	ListPickerWidget{PickerItem}* picker = &self.modal.picker;
-	bool ctrl = self.modifiers.ctrl;
+	ListPickerWidget{PickerItem}* picker = &editor.modal.picker;
+	bool ctrl = editor.modifiers.ctrl;
 	int wheel = (int)platform::get_mouse_wheel();
 	if (platform::is_key_pressed_or_repeat(PAGE_UP)) picker.move_page(-1);
 	if (platform::is_key_pressed_or_repeat(PAGE_DOWN)) picker.move_page(1);
@@ -49,61 +53,65 @@ fn void Editor.update_list_picker(&self)
 	if (goes_down || wheel < 0) picker.move(1);
 }
 
-fn void Editor.toggle_case_sensitivity(&self, LayoutMetrics* lm)
+fn void toggle_case_sensitivity(Editor* editor, LayoutMetrics* lm)
 {
-	self.modal.search_case_sensitive = !self.modal.search_case_sensitive;
-	self.modal.update_cached_search_matches(self.active_doc());
-	self.modal.find_from_current(self.active_tab(), lm);
+	editor.modal.search_case_sensitive = !editor.modal.search_case_sensitive;
+	editor.modal.update_cached_search_matches(editor.active_doc());
+	find_from_current(&editor.modal, editor.active_tab(), lm);
 }
 
-fn void Editor.click_modal(&self, LayoutMetrics* lm)
+fn void click_modal(Editor* editor, LayoutMetrics* lm)
 {
 	GfxPoint mouse = platform::get_mouse_pos();
-	ModalLayout layout = self.get_modal_layout(lm);
-	HoverTarget target = self.get_hover_target(lm);
+	ModalLayout layout = editor.get_modal_layout(lm);
+	HoverTarget target = editor.get_hover_target(lm);
 	switch
 	{
 		case !ui::grow(layout.box, ui::MODAL_BORDER).contains_point(mouse):
-			self.cancel_modal();
+			editor.cancel_modal();
 		case target == CASE_TOGGLE:
-			self.toggle_case_sensitivity(lm);
+			toggle_case_sensitivity(editor, lm);
 		case target != NONE:
-			self.answer(target);
-		case self.modal.kind == REPLACE && layout.input.contains_point(mouse):
-			self.modal.focus_field = 0;
-		case self.modal.kind == REPLACE && layout.second_input.contains_point(mouse):
-			self.modal.focus_field = 1;
-		case self.modal.kind.has_list && layout.list.contains_point(mouse):
-			int index = (mouse.y - layout.list.y) / layout.row_height + self.modal.picker.scroll_offset;
-			if (index >= self.modal.picker.items.len()) return;
-			self.modal.picker.selected_index = index;
-			self.open_picked_item(lm);
+			answer_question(editor, target);
+		case editor.modal.kind == REPLACE && layout.input.contains_point(mouse):
+			editor.modal.focus_field = 0;
+		case editor.modal.kind == REPLACE && layout.second_input.contains_point(mouse):
+			editor.modal.focus_field = 1;
+		case editor.modal.kind.has_list && layout.list.contains_point(mouse):
+			int index = (mouse.y - layout.list.y) / layout.row_height + editor.modal.picker.scroll_offset;
+			if (index >= editor.modal.picker.items.len()) return;
+			editor.modal.picker.selected_index = index;
+			open_picked_item(editor, lm);
 	}
-	self.reset_cursor_blink();
+	editor.reset_cursor_blink();
 }
 
-fn void Editor.update_question(&self)
+fn void update_question(Editor* editor)
 {
-	bool goes_back = platform::is_key_pressed_or_repeat(LEFT) || (self.modifiers.shift && platform::is_key_pressed_or_repeat(TAB));
+	bool goes_back = platform::is_key_pressed_or_repeat(LEFT) || (editor.modifiers.shift && platform::is_key_pressed_or_repeat(TAB));
 	switch
 	{
 		case platform::is_key_pressed(Y):
-			self.answer(YES);
+			answer_question(editor, YES);
 		case platform::is_key_pressed(N):
-			self.answer(NO);
+			answer_question(editor, NO);
 		case platform::is_enter_pressed():
-			self.answer(self.modal.choice);
+			answer_question(editor, editor.modal.choice);
 		case goes_back:
-			self.modal.move_choice(-1);
+			editor.modal.move_choice(-1);
 		case platform::is_key_pressed_or_repeat(RIGHT) || platform::is_key_pressed_or_repeat(TAB):
-			self.modal.move_choice(1);
+			editor.modal.move_choice(1);
 	}
 }
 
-<* Handles the keys and characters of the input with the focus. *>
-fn void Editor.update_modal_input(&self, LayoutMetrics* lm)
+<*
+ Handles the keys and characters of the input with the focus.
+
+ @param [&inout] editor
+*>
+fn void update_modal_input(Editor* editor, LayoutMetrics* lm)
 {
-	TextInputWidget* input = self.modal.active_input();
+	TextInputWidget* input = editor.modal.active_input();
 	String old_text = input.view().tcopy();
 	sz old_pos = input.cursor_pos;
 
@@ -113,61 +121,70 @@ fn void Editor.update_modal_input(&self, LayoutMetrics* lm)
 	if (platform::is_key_pressed(END)) input.cursor_pos = input.view().len;
 	if (platform::is_key_pressed_or_repeat(BACK_SPACE))
 	{
-		self.modifiers.ctrl || self.modifiers.alt ? input.delete_word_left() : input.backspace();
+		if (editor.modifiers.ctrl || editor.modifiers.alt)
+		{
+			input.delete_word_left();
+		}
+		else
+		{
+			input.backspace();
+		}
 	}
 	if (platform::is_key_pressed_or_repeat(DELETE)) input.delete();
 	while (try letter = platform::get_typed_char()) input.insert(letter);
 
-	bool is_paste = (self.modifiers.ctrl && platform::is_key_pressed(V)) || (self.modifiers.shift && platform::is_key_pressed(INSERT));
-	if (is_paste) self.request_paste(input);
-	if (self.paste_input == input && self.paste_modal == self.modal.kind)
+	bool is_paste = (editor.modifiers.ctrl && platform::is_key_pressed(V)) || (editor.modifiers.shift && platform::is_key_pressed(INSERT));
+	if (is_paste) request_paste(editor, input);
+	if (editor.paste_input == input && editor.paste_modal == editor.modal.kind)
 	{
 		if (try pasted = platform::get_pasted_text()) input.insert(pasted.trim("\r\n"));
 	}
 
-	if (input.cursor_pos != old_pos) self.reset_cursor_blink();
+	if (input.cursor_pos != old_pos) editor.reset_cursor_blink();
 	if (input.view() == old_text) return;
-	self.reset_cursor_blink();
-	switch (self.modal.kind)
+	editor.reset_cursor_blink();
+	switch (editor.modal.kind)
 	{
 		case FIND:
 		case REPLACE:
-			if (input != &self.modal.input) break;
-			self.modal.update_cached_search_matches(self.active_doc());
-			self.modal.find_from_current(self.active_tab(), lm);
+			if (input != &editor.modal.input) break;
+			editor.modal.update_cached_search_matches(editor.active_doc());
+			find_from_current(&editor.modal, editor.active_tab(), lm);
 		case QUICK_OPEN:
-			self.modal.update_quick_open_results(&self.workspace);
+			update_quick_open_results(&editor.modal, &editor.workspace);
 		case SYMBOL_OUTLINE:
-			self.modal.update_outline_results(self.active_doc());
+			editor.modal.update_outline_results(editor.active_doc());
+		case SHORTCUTS:
+			editor.modal.update_shortcut_results();
 		case GLOBAL_GREP:
-			self.modal.grep_dirty = true;
-			self.modal.grep_due_time = platform::get_time() + config::TIMING.grep_debounce_interval;
+			editor.modal.grep_dirty = true;
+			editor.modal.grep_due_time = platform::get_time() + config::TIMING.grep_debounce_interval;
 		default:
 			break;
 	}
 }
 
-fn void Editor.update_modal(&self, LayoutMetrics* lm)
+fn void update_modal(Editor* editor, LayoutMetrics* lm)
 {
-	Tab* tab = self.active_tab();
-	ModalState* modal = &self.modal;
+	Tab* tab = editor.active_tab();
+	ModalState* modal = &editor.modal;
 	ModalKind kind = modal.kind;
 	bool is_down = platform::is_key_pressed_or_repeat(DOWN);
 	bool is_up = platform::is_key_pressed_or_repeat(UP);
 
 	if (platform::is_key_pressed(ESCAPE))
 	{
-		self.cancel_modal();
+		editor.cancel_modal();
 		return;
 	}
-	if (platform::is_mouse_pressed(LEFT)) self.click_modal(lm);
+	if (platform::is_mouse_pressed(LEFT)) click_modal(editor, lm);
 	if (modal.kind != kind) return;
 	if (kind.is_question)
 	{
-		self.update_question();
+		update_question(editor);
 		return;
 	}
-	if (kind.is_search && self.modifiers.alt && platform::is_key_pressed(C)) self.toggle_case_sensitivity(lm);
+	if (kind.is_search && editor.modifiers.alt && platform::is_key_pressed(C)) toggle_case_sensitivity(editor, lm);
 
 	switch (kind)
 	{
@@ -178,35 +195,45 @@ fn void Editor.update_modal(&self, LayoutMetrics* lm)
 			modal.close();
 		case FIND:
 			bool goes_on = platform::is_enter_pressed() || platform::is_key_pressed(F3);
-			if (is_down || is_up || goes_on) modal.find_next(tab, lm, reverse: is_up || (goes_on && self.modifiers.shift));
+			if (is_down || is_up || goes_on) find_next(modal, tab, lm, reverse: is_up || (goes_on && editor.modifiers.shift));
 		case REPLACE:
 			switch
 			{
 				case platform::is_key_pressed(TAB) || is_up || is_down:
 					modal.focus_field = 1 - modal.focus_field;
-					self.reset_cursor_blink();
+					editor.reset_cursor_blink();
 				case platform::is_enter_pressed():
-					self.modifiers.ctrl || self.modifiers.alt ? modal.replace_all(tab, lm) : modal.replace_next(tab, lm);
+					if (editor.modifiers.ctrl || editor.modifiers.alt)
+					{
+						replace_all(modal, tab, lm);
+					}
+					else
+					{
+						replace_next(modal, tab, lm);
+					}
 				case platform::is_key_pressed(F3):
-					modal.find_next(tab, lm, reverse: self.modifiers.shift);
+					find_next(modal, tab, lm, reverse: editor.modifiers.shift);
 			}
 		case QUICK_OPEN:
 		case GLOBAL_GREP:
 		case SYMBOL_OUTLINE:
-			self.update_list_picker();
-			if (platform::is_enter_pressed()) self.open_picked_item(lm);
+		case SHORTCUTS:
+			update_list_picker(editor);
+			if (platform::is_enter_pressed()) open_picked_item(editor, lm);
 		case SAVE_AS:
-			if (platform::is_enter_pressed()) self.finish_save_as();
+			if (platform::is_enter_pressed()) finish_save_as(editor);
+		case RENAME:
+			if (platform::is_enter_pressed()) request_rename(editor);
 		default:
 			break;
 	}
 	if (modal.kind != kind) return;
 
-	self.update_modal_input(lm);
+	update_modal_input(editor, lm);
 	if (kind == GLOBAL_GREP && modal.grep_dirty && platform::get_time() >= modal.grep_due_time)
 	{
 		modal.grep_dirty = false;
-		modal.update_grep_results(&self.workspace);
+		update_grep_results(modal, &editor.workspace);
 	}
 }
 
@@ -215,40 +242,40 @@ fn void Editor.update_modal(&self, LayoutMetrics* lm)
 
  @return "True if a key was used"
 *>
-fn bool Editor.update_assist_keys(&self)
+fn bool update_assist_keys(Editor* editor)
 {
 	bool is_escape = platform::is_key_pressed(ESCAPE);
 	bool is_tab = platform::is_key_pressed(TAB);
-	if (is_escape && self.signature.is_active)
+	if (is_escape && editor.signature.is_active)
 	{
-		self.close_signature();
-		if (!self.autocomplete.is_active) return true;
+		editor.close_signature();
+		if (!editor.autocomplete.is_active) return true;
 	}
-	if (self.autocomplete.is_active)
+	if (editor.autocomplete.is_active)
 	{
 		switch
 		{
 			case is_escape:
-				self.close_suggestions();
+				editor.close_suggestions();
 				return true;
 			case platform::is_key_pressed_or_repeat(UP):
-				self.autocomplete.list.move(-1);
+				editor.autocomplete.list.move(-1);
 				return true;
 			case platform::is_key_pressed_or_repeat(DOWN):
-				self.autocomplete.list.move(1);
+				editor.autocomplete.list.move(1);
 				return true;
 			case platform::is_key_pressed_or_repeat(PAGE_UP):
-				self.autocomplete.list.move_page(-1);
+				editor.autocomplete.list.move_page(-1);
 				return true;
 			case platform::is_key_pressed_or_repeat(PAGE_DOWN):
-				self.autocomplete.list.move_page(1);
+				editor.autocomplete.list.move_page(1);
 				return true;
 			case is_tab || platform::is_enter_pressed():
-				if (self.accept_suggestion()) return true;
+				if (accept_suggestion(editor)) return true;
 		}
 	}
-	if (is_escape) self.snippet.stops.clear();
-	return is_tab && self.modifiers == (KeyModifiers){} && self.goto_next_stop();
+	if (is_escape) editor.snippet.stops.clear();
+	return is_tab && editor.modifiers == (KeyModifiers){} && editor.goto_next_stop();
 }
 
 <* What a click at `pos` selects: nothing, a word or a line. *>
@@ -267,22 +294,22 @@ fn TextRange Editor.get_click_range(&self, BytePos pos)
 	}
 }
 
-fn void Editor.click_text(&self, GfxPoint mouse, LayoutMetrics* lm)
+fn void click_text(Editor* editor, GfxPoint mouse, LayoutMetrics* lm)
 {
-	Document* doc = self.active_doc();
+	Document* doc = editor.active_doc();
 	double now = platform::get_time();
-	GfxPoint moved = mouse - self.last_click_pos;
+	GfxPoint moved = mouse - editor.last_click_pos;
 	bool is_near = (moved * moved).sum() < config::TIMING.double_click_dist_sq;
-	bool continues = is_near && now - self.last_click_time < config::TIMING.double_click_threshold;
-	self.click_count = continues ? self.click_count % 3 + 1 : 1;
-	self.last_click_time = now;
-	self.last_click_pos = mouse;
-	self.mouse_down = true;
+	bool continues = is_near && now - editor.last_click_time < config::TIMING.double_click_threshold;
+	editor.click_count = continues ? editor.click_count % 3 + 1 : 1;
+	editor.last_click_time = now;
+	editor.last_click_pos = mouse;
+	editor.mouse_down = true;
 
-	self.click_range = self.get_click_range(self.active_tab().get_text_pos(mouse, lm));
-	bool extends = self.click_count == 1 && self.modifiers.shift;
-	doc.select(extends ? doc.primary_cursor().anchor : self.click_range.start, self.click_range.end);
-	if (!self.modifiers.shift && !self.modifiers.alt) doc.drop_other_cursors();
+	editor.click_range = editor.get_click_range(editor.active_tab().get_text_pos(mouse, lm));
+	bool extends = editor.click_count == 1 && editor.modifiers.shift;
+	doc.select(extends ? doc.primary_cursor().anchor : editor.click_range.start, editor.click_range.end);
+	if (!editor.modifiers.shift && !editor.modifiers.alt) doc.drop_other_cursors();
 }
 
 <* Holds `thumb` where the mouse is, or by its middle if the mouse is outside. *>
@@ -292,109 +319,133 @@ fn void Editor.grab_thumb(&self, IntRect thumb, int mouse_y)
 	self.drag_offset_y = is_on_thumb ? mouse_y - thumb.y : thumb.height / 2;
 }
 
-fn void Editor.click(&self, GfxPoint mouse, LayoutMetrics* lm)
+fn void click_editor(Editor* editor, GfxPoint mouse, LayoutMetrics* lm)
 {
-	Tab* tab = self.active_tab();
+	Tab* tab = editor.active_tab();
 	IntRect scrollbar = lm.scrollbar_rect;
 	bool is_scrollable = tab.doc.get_total_lines() > lm.visible_lines;
 	switch
 	{
+		case lm.is_on_panel_edge(mouse):
+			editor.panel_resizing = true;
+			editor.drag_offset_y = mouse.y - lm.terminal_rect.y;
+			return;
 		case lm.terminal_rect.contains_point(mouse):
-			self.terminal.selecting = true;
-			self.terminal.sel_start = self.terminal.get_line_col(mouse, lm);
-			self.terminal.sel_end = self.terminal.sel_start;
+			click_panel(editor, mouse, lm);
+			return;
+		case lm.get_panel_button().contains_point(mouse):
+			TerminalPanel* panel = &editor.terminal;
+			toggle_panel(panel, panel.view);
+			if (panel.is_open && panel.view == PROBLEMS) request_problems(editor);
 			return;
 		case mouse.y >= lm.screen_h - lm.footer_height:
-			if (mouse.x > lm.get_text_width(self.get_file_label()) + 24) return;
-			self.ask_save_path();
+			IntRect button = lm.get_panel_button();
+			if (mouse.x > button.x + button.width + lm.get_text_width(editor.get_file_label()) + 24) return;
+			editor.ask_save_path();
 		case mouse.y < lm.tab_bar_height:
-			TabHit? hit = self.get_tab_at(mouse, lm);
+			TabHit? hit = editor.get_tab_at(mouse, lm);
 			if (catch hit) return;
-			hit.is_close_button ? self.request_close_tab(hit.index) : self.activate_tab(hit.index);
+			if (hit.is_close_button)
+			{
+				request_close_tab(editor, hit.index);
+			}
+			else
+			{
+				editor.activate_tab(hit.index);
+			}
 		case is_scrollable && mouse.x >= scrollbar.x - 4 && mouse.y < scrollbar.y + scrollbar.height:
-			self.scrollbar_dragging = true;
-			self.grab_thumb(tab.get_scrollbar_thumb(lm), mouse.y);
-			self.drag(mouse, lm);
+			editor.scrollbar_dragging = true;
+			editor.grab_thumb(tab.get_scrollbar_thumb(lm), mouse.y);
+			drag_mouse(editor, mouse, lm);
 		case lm.minimap_rect.contains_point(mouse):
-			self.minimap_dragging = true;
-			self.grab_thumb(tab.get_minimap_view(lm), mouse.y);
-			self.drag(mouse, lm);
+			editor.minimap_dragging = true;
+			editor.grab_thumb(tab.get_minimap_view(lm), mouse.y);
+			drag_mouse(editor, mouse, lm);
 		default:
-			self.click_text(mouse, lm);
+			click_text(editor, mouse, lm);
 	}
-	self.reset_cursor_blink();
+	editor.reset_cursor_blink();
 }
 
 <*
  Goes on with what the last click started.
 
+ @param [&inout] editor
  @param [&in] lm
 *>
-fn void Editor.drag(&self, GfxPoint mouse, LayoutMetrics* lm)
+fn void drag_mouse(Editor* editor, GfxPoint mouse, LayoutMetrics* lm)
 {
-	Tab* tab = self.active_tab();
+	Tab* tab = editor.active_tab();
 	bool is_scrollable = tab.doc.get_total_lines() > lm.visible_lines;
 	switch
 	{
-		case self.terminal.selecting:
-			self.terminal.sel_end = self.terminal.get_line_col(mouse, lm);
+		case editor.terminal.selecting:
+			editor.terminal.sel_end = editor.terminal.get_line_col(mouse, lm);
 			return;
-		case self.scrollbar_dragging && is_scrollable:
-			tab.drag_scrollbar(mouse.y - self.drag_offset_y, lm);
-		case self.minimap_dragging:
-			tab.drag_minimap(mouse.y - self.drag_offset_y, lm);
-		case self.mouse_down:
+		case editor.panel_resizing:
+			int top = mouse.y - editor.drag_offset_y;
+			editor.terminal.height = max(config::LAYOUT_METRICS.terminal_min_h, lm.screen_h - lm.footer_height - top);
+			return;
+		case editor.panel_scrollbar_dragging:
+			drag_panel_scrollbar(editor, mouse.y - editor.drag_offset_y, lm);
+			return;
+		case editor.scrollbar_dragging && is_scrollable:
+			tab.drag_scrollbar(mouse.y - editor.drag_offset_y, lm);
+		case editor.minimap_dragging:
+			tab.drag_minimap(mouse.y - editor.drag_offset_y, lm);
+		case editor.mouse_down:
 			BytePos pos = tab.get_text_pos(mouse, lm);
-			TextRange range = self.get_click_range(pos);
-			bool is_forward = pos >= self.click_range.start;
+			TextRange range = editor.get_click_range(pos);
+			bool is_forward = pos >= editor.click_range.start;
 			switch
 			{
-				case self.click_count == 1: tab.doc.select(tab.doc.primary_cursor().anchor, pos);
-				case is_forward:            tab.doc.select(self.click_range.start, range.end);
-				default:                    tab.doc.select(self.click_range.end, range.start);
+				case editor.click_count == 1: tab.doc.select(tab.doc.primary_cursor().anchor, pos);
+				case is_forward:            tab.doc.select(editor.click_range.start, range.end);
+				default:                    tab.doc.select(editor.click_range.end, range.start);
 			}
 		default:
 			return;
 	}
-	self.reset_cursor_blink();
+	editor.reset_cursor_blink();
 }
 
-fn void Editor.update_mouse(&self, LayoutMetrics* lm)
+fn void update_mouse(Editor* editor, LayoutMetrics* lm)
 {
 	GfxPoint mouse = platform::get_mouse_pos();
 	switch
 	{
 		case platform::is_mouse_pressed(MIDDLE):
-			if (try hit = self.get_tab_at(mouse, lm)) self.request_close_tab(hit.index);
+			if (try hit = editor.get_tab_at(mouse, lm)) request_close_tab(editor, hit.index);
 		case platform::is_mouse_pressed(LEFT):
-			self.click(mouse, lm);
+			click_editor(editor, mouse, lm);
 		case platform::is_mouse_down(LEFT):
-			self.drag(mouse, lm);
+			drag_mouse(editor, mouse, lm);
 		default:
-			self.terminal.finish_selection();
-			self.mouse_down = false;
-			self.scrollbar_dragging = false;
-			self.minimap_dragging = false;
+			if (editor.terminal.selecting) open_clicked_link(editor, lm);
+			finish_selection(&editor.terminal);
+			editor.mouse_down = false;
+			editor.scrollbar_dragging = false;
+			editor.minimap_dragging = false;
+			editor.panel_scrollbar_dragging = false;
+			editor.panel_resizing = false;
 	}
 
 	float wheel = platform::get_mouse_wheel();
 	if (!wheel) return;
-	Tab* tab = self.active_tab();
+	Tab* tab = editor.active_tab();
 	int lines = (int)wheel * config::LAYOUT_METRICS.scroll_wheel_lines;
 	switch
 	{
 		case lm.terminal_rect.contains_point(mouse):
-			int last_line = self.terminal.get_last_line();
-			self.terminal.scroll_line = math::clamp(self.terminal.scroll_line - lines, 0, last_line);
-			self.terminal.auto_scroll = self.terminal.scroll_line == last_line;
-		case self.modifiers.ctrl:
-			self.set_font_scale(self.font_scale + math::sign(wheel) * config::LAYOUT_METRICS.font_zoom_step);
-		case self.modifiers.shift:
+			scroll_panel_to(editor, editor.get_first_panel_row(lm) - lines, lm);
+		case editor.modifiers.ctrl:
+			editor.set_font_scale(editor.font_scale + math::sign(wheel) * config::LAYOUT_METRICS.font_zoom_step);
+		case editor.modifiers.shift:
 			tab.scroll_col = max(0, tab.scroll_col - (int)wheel * config::LAYOUT_METRICS.scroll_wheel_cols);
 		default:
 			tab.scroll_line = math::clamp(tab.scroll_line - lines, 0, tab.doc.get_total_lines() - 1);
 	}
-	self.reset_cursor_blink();
+	editor.reset_cursor_blink();
 }
 
 <* If holding `key` does its command again and again. *>
@@ -427,90 +478,139 @@ fn bool Editor.is_repeating_key(&self, Key key)
 	}
 }
 
-fn void Editor.update_keys(&self, LayoutMetrics* lm)
+fn void update_keys(Editor* editor, LayoutMetrics* lm)
 {
 	double now = platform::get_time();
 	bool is_page_down = platform::is_key_down(PAGE_UP) || platform::is_key_down(PAGE_DOWN);
-	if (platform::is_key_pressed(PAGE_UP) || platform::is_key_pressed(PAGE_DOWN)) self.page_hold_start = now;
-	self.page_hold_timer = is_page_down ? (float)(now - self.page_hold_start) : 0;
+	if (platform::is_key_pressed(PAGE_UP) || platform::is_key_pressed(PAGE_DOWN)) editor.page_hold_start = now;
+	editor.page_hold_timer = is_page_down ? (float)(now - editor.page_hold_start) : 0;
 
 	for (int code = 1; code < gfx::GFX_KEYS; code++)
 	{
 		Key key = (Key)code;
-		bool is_triggered = self.is_repeating_key(key) ? platform::is_key_pressed_or_repeat(key) : platform::is_key_pressed(key);
-		if (is_triggered) self.dispatch_command(config::resolve_key_command(key, self.modifiers), lm);
+		bool is_triggered = editor.is_repeating_key(key) ? platform::is_key_pressed_or_repeat(key) : platform::is_key_pressed(key);
+		if (is_triggered) dispatch_command(editor, config::resolve_key_command(key, editor.modifiers), lm);
 	}
 
 	while (try letter = platform::get_typed_char())
 	{
-		self.active_doc().insert_char(letter);
-		self.active_tab().ensure_cursor_visible(lm);
+		editor.active_doc().insert_char(letter);
+		editor.active_tab().ensure_cursor_visible(lm);
 		if (!config::settings.autocomplete_enabled) continue;
-		self.suggest();
-		if (letter == "(" || letter == ",") self.request_signature();
+		suggest(editor);
+		if (letter == "(" || letter == ",") request_signature(editor);
 	}
 }
 
-fn void Editor.update(&self, LayoutMetrics* lm, float dt)
+fn void update_editor(Editor* editor, LayoutMetrics* lm, float dt)
 {
-	self.modifiers = {
+	editor.modifiers = {
 		.shift = platform::is_shift_down(),
 		.ctrl = platform::is_ctrl_down(),
 		.alt = platform::is_alt_down()
 	};
-	self.status_timer = max(0.0f, self.status_timer - dt);
-	self.blink_timer += dt;
-	if (self.blink_timer >= config::TIMING.cursor_blink_interval)
+	editor.status_timer = max(0.0f, editor.status_timer - dt);
+	editor.blink_timer += dt;
+	if (editor.blink_timer >= config::TIMING.cursor_blink_interval)
 	{
-		self.blink_timer -= config::TIMING.cursor_blink_interval;
-		self.cursor_visible = !self.cursor_visible;
+		editor.blink_timer -= config::TIMING.cursor_blink_interval;
+		editor.cursor_visible = !editor.cursor_visible;
 	}
 
-	if (config::settings.file_watcher_enabled) self.poll_disk_changes(dt);
-	if (try text = platform::get_pasted_text()) self.paste_into_tab(text, lm);
-	if (self.modal.kind != NONE)
+	if (config::settings.file_watcher_enabled) poll_disk_changes(editor, dt);
+	if (try text = platform::get_pasted_text()) editor.paste_into_tab(text, lm);
+	if (editor.modal.kind != NONE)
 	{
-		self.update_modal(lm);
+		update_modal(editor, lm);
 		return;
 	}
-	if (self.update_assist_keys()) return;
-	self.update_mouse(lm);
-	if (self.modal.kind == NONE) self.update_keys(lm);
+	if (update_assist_keys(editor)) return;
+	update_mouse(editor, lm);
+	if (editor.modal.kind == NONE) update_keys(editor, lm);
 }
 
 fn LayoutMetrics Editor.get_layout(&self, GfxSize screen)
 {
-	return ui::compute_layout(screen, self.font_scale, self.active_doc().get_total_lines(), self.terminal.is_open);
+	return ui::compute_layout(screen, self.font_scale, self.active_doc().get_total_lines(), self.terminal.is_open ? self.terminal.height : 0);
 }
 
 <* Handles input, then draws. If only the mouse moved, it draws only what that changed. *>
-fn void Editor.update_and_draw(&self, bool only_mouse_moved) => @pool()
+fn void update_and_draw(Editor* editor, bool only_mouse_moved) => @pool()
 {
+	show_terminal_output(&editor.terminal);
+	update_backups(editor);
 	GfxSize screen = platform::get_screen_size();
 	bool is_minimized = !screen.x || !screen.y;
 	if (is_minimized) return;
 
-	BytePos old_pos = self.active_doc().primary_cursor().pos;
-	sz old_len = self.active_doc().table.len();
-	sz[9] old_mouse_state = self.mouse_state();
+	Cursor old_cursor = *editor.active_doc().primary_cursor();
+	sz old_len = editor.active_doc().table.len();
+	int old_scroll_line = editor.active_tab().scroll_line;
+	bool was_cursor_visible = editor.cursor_visible;
+	sz old_hover_len = editor.hover.info.text.len;
 
-	LayoutMetrics lm = self.get_layout(screen);
-	self.poll_lsp(&lm);
-	self.update(&lm, platform::get_frame_time());
-	self.update_assist(&lm);
+	LayoutMetrics lm = editor.get_layout(screen);
+	poll_lsp(editor, &lm);
+	update_editor(editor, &lm, platform::get_frame_time());
+	update_assist(editor, &lm);
+	if (editor.modal.kind == NONE) editor.history.record(editor.active_doc());
 
-	if (self.active_doc().primary_cursor().pos != old_pos || self.active_doc().table.len() != old_len)
+	if (editor.active_doc().primary_cursor().pos != old_cursor.pos || editor.active_doc().table.len() != old_len)
 	{
-		self.close_hover();
-		self.reset_cursor_blink();
+		editor.close_hover();
+		editor.reset_cursor_blink();
 	}
 
-	lm = self.get_layout(screen);
-	HoverTarget hover = self.get_hover_target(&lm);
-	self.modal.hover = hover;
-	if (only_mouse_moved && self.modal.kind.is_question && hover != NONE) self.modal.choice = hover;
-	if (only_mouse_moved && self.mouse_state() == old_mouse_state) return;
-	ui::render(self, &lm);
+	lm = editor.get_layout(screen);
+	HoverTarget hover = editor.get_hover_target(&lm);
+	bool has_changed = platform::is_mouse_down(LEFT)
+		|| hover != editor.modal.hover
+		|| editor.active_doc().primary_cursor().pos != old_cursor.pos
+		|| editor.active_doc().primary_cursor().anchor != old_cursor.anchor
+		|| editor.active_tab().scroll_line != old_scroll_line
+		|| editor.cursor_visible != was_cursor_visible
+		|| editor.hover.info.text.len != old_hover_len;
+	editor.modal.hover = hover;
+	bool is_on_edge = editor.modal.kind == NONE && lm.is_on_panel_edge(platform::get_mouse_pos());
+	platform::set_mouse_icon(is_on_edge || editor.panel_resizing ? RESIZE_NS : NORMAL);
+	if (only_mouse_moved && editor.modal.kind.is_question && hover != NONE) editor.modal.choice = hover;
+	if (only_mouse_moved && !has_changed) return;
+	ui::render(editor, &lm);
+}
+
+const String USAGE = `Usage: c3ed [options] [folder] [files...]
+
+Without files it opens the tabs of the last session in the folder, which is the current one by default.
+
+Options:
+  -h, --help   Show this help
+  --wait       Keep the terminal until c3ed is closed`;
+
+extern fn Pid_t setsid() @private @feat(!WIN32);
+extern fn CInt dup2(Fd file, CInt target) @private @feat(!WIN32);
+
+<* Runs c3ed again without a tie to the terminal. *>
+fn void? start_detached(String[] args) @private @feat(!WIN32) => @pool()
+{
+	String program = get_executable_path()!;
+	$if env::LINUX:
+		// The process would be named after the link.
+		program = path::treadlink(program)!;
+	$endif
+	List{String} command;
+	command.tinit();
+	command.push_all({ program, "--detached" });
+	command.push_all(args);
+	process::spawn(command.array_view(), INHERIT_ENV | INHERIT_STDIO)!;
+}
+
+<* Stops using the terminal, which until now showed the errors of the start. *>
+fn void leave_terminal() @private @feat(!WIN32)
+{
+	File? nothing = file::open("/dev/null", "r+");
+	if (catch nothing) return;
+	for (CInt target = 0; target <= 2; target++) dup2(nothing.fd(), target);
+	(void)nothing.close();
 }
 
 fn int main(String[] args)
@@ -521,11 +621,32 @@ fn int main(String[] args)
 		return 0;
 	}
 
+	if (array::contains(args, "-h") || array::contains(args, "--help"))
+	{
+		io::printn(USAGE);
+		return 0;
+	}
+
+	bool is_detached;
+	$if !$feat(WIN32):
+		is_detached = args.len > 1 && args[1] == "--detached";
+		if (is_detached)
+		{
+			args = args[1..];
+			setsid();
+		}
+		else if (!array::contains(args, "--wait") && @ok(start_detached(args[1..])))
+		{
+			return 0;
+		}
+	$endif
+
 	String folder;
 	List{String} files;
 	files.tinit();
 	foreach (arg : args[1..])
 	{
+		if (arg == "--wait") continue;
 		if (!file::is_dir(arg))
 		{
 			files.push(arg);
@@ -541,10 +662,16 @@ fn int main(String[] args)
 	}
 	String workspace_dir = path::cwd(tmem) ?? ".";
 
+	Editor editor;
 	editor.init(workspace_dir);
-	foreach (filepath : files) editor.open_file(filepath);
+	foreach (filepath : files) open_file(&editor, filepath);
 	if (files.len()) editor.active_tab_index = 0;
-	if (!files.len()) (void)editor.load_session(workspace_dir);
+	if (!files.len()) (void)load_session(&editor, workspace_dir);
+	if (catch err = editor.backups.open(get_data_path(workspace_dir, "backup")))
+	{
+		editor.show_status(err == io::BUSY ? "NO BACKUPS: THE FOLDER IS OPEN IN ANOTHER C3ED" : string::tformat("NO BACKUPS: %s", err));
+	}
+	restore_backups(&editor);
 	if (!editor.tabs.len()) editor.open_untitled(WELCOME);
 
 	if (catch err = platform::init_window(1024, 600, "C3 Text Editor"))
@@ -557,19 +684,22 @@ fn int main(String[] args)
 		io::eprintfn("Cannot load the font: %s", err);
 		return 1;
 	}
-	editor.start_lsp();
+	$if !$feat(WIN32):
+		if (is_detached) leave_terminal();
+	$endif
+	start_lsp(&editor);
 
-	editor.update_and_draw(only_mouse_moved: false);
+	update_and_draw(&editor, only_mouse_moved: false);
 	while (!editor.should_exit)
 	{
 		bool only_mouse_moved = platform::wait_events(editor.time_to_next_update());
 		if (platform::should_close()) editor.request_exit();
-		editor.update_and_draw(only_mouse_moved);
+		update_and_draw(&editor, only_mouse_moved);
 	}
 
-	editor.save_session(workspace_dir);
+	foreach (&tab : editor.tabs) tab.doc.discard_backup();
+	save_session(&editor, workspace_dir);
 	editor.free();
 	font::free();
-	platform::close_window();
 	return 0;
 }

@@ -10,6 +10,8 @@ enum LspRequest : (String method)
 	COMPLETION { "textDocument/completion" },
 	RESOLVE { "completionItem/resolve" },
 	DEFINITION { "textDocument/definition" },
+	REFERENCES { "textDocument/references" },
+	RENAME { "textDocument/rename" },
 	HOVER { "textDocument/hover" },
 	SIGNATURE { "textDocument/signatureHelp" },
 	OUTLINE { "textDocument/documentSymbol" },
@@ -42,11 +44,6 @@ struct LspEnvelope @private
 {
 	int id;
 	String method;
-}
-
-struct InitializedParams @private
-{
-	bool unused;
 }
 
 <* An edit the language server does not know yet. *>
@@ -93,14 +90,14 @@ fn String? get_executable_path() @private
 }
 
 <* @param [in] root_dir : "The folder to analyze. It must outlive the client" *>
-fn void? LspClient.start(&self, String root_dir)
+fn void? start_client(LspClient* client, String root_dir)
 {
 	Process process = process::spawn({ get_executable_path()!, "--lsp" }, INHERIT_ENV | NO_WINDOW, in: process::CAPTURE, out: process::CAPTURE, err: process::INHERIT)!;
 	$if !env::WIN32:
-		// Writing to a server that died must fail, not end the editor. Child processes get the default action back.
+		// Keeps a write to a dead server from ending the editor.
 		libc::signal(libc::SIGPIPE, fn void(CInt) {});
 	$endif
-	*self = {
+	*client = {
 		.process = process,
 		.inbox = channel::create_unbounded{String}(mem)!!,
 		.outbox = channel::create_unbounded{String}(mem)!!,
@@ -108,9 +105,9 @@ fn void? LspClient.start(&self, String root_dir)
 		.start_time = platform::get_time(),
 		.is_running = true
 	};
-	self.reader.create(&read_from_server, self)!!;
-	self.writer.create(&write_to_server, self)!!;
-	self.request(INITIALIZE, (InitializeParams){
+	client.reader.create(&read_from_server, client)!!;
+	client.writer.create(&write_to_server, client)!!;
+	send_request(client, INITIALIZE, (InitializeParams){
 		.client_info = { .name = "c3ed" },
 		.trace = OFF,
 		.root_uri = get_file_uri(root_dir),
@@ -121,19 +118,19 @@ fn void? LspClient.start(&self, String root_dir)
 	});
 }
 
-fn void LspClient.stop(&self)
+fn void stop_client(LspClient* client)
 {
-	if (!self.is_running) return;
-	(void)self.outbox.close();
-	(void)self.process.terminate();
-	self.reader.join();
-	self.writer.join();
-	while (try message = self.inbox.try_pop()) message.free(mem);
-	self.inbox.destroy();
-	self.outbox.destroy();
-	(void)self.process.join();
-	self.process.destroy();
-	*self = {};
+	if (!client.is_running) return;
+	client.outbox.close();
+	(void)client.process.terminate();
+	client.reader.join();
+	client.writer.join();
+	while (try message = client.inbox.try_pop()) message.free(mem);
+	client.inbox.destroy();
+	client.outbox.destroy();
+	(void)client.process.join();
+	client.process.destroy();
+	*client = {};
 }
 
 fn int read_from_server(void* arg) @private => @pool_init(mem, 64 * 1024)
@@ -170,25 +167,24 @@ fn int write_to_server(void* arg) @private => @pool_init(mem, 64 * 1024)
 	LspClient* client = arg;
 	while (try message = client.outbox.pop())
 	{
-		// If the server died, the reader notices.
 		(void)client.process.write_stdin(message);
 		message.free(mem);
 	}
 	return 0;
 }
 
-macro void LspClient.request(&self, LspRequest request, params)
+macro void send_request(LspClient* client, LspRequest request, params)
 {
-	self.last_id++;
-	self.pending[request.ordinal] = self.last_id;
-	LspCall{$Typeof(params)} call = { .jsonrpc = "2.0", .id = self.last_id, .method = request.method, .params = params };
-	(void)self.outbox.push(translator::encode(call, tmem).copy(mem));
+	client.last_id++;
+	client.pending[request.ordinal] = client.last_id;
+	LspCall{$Typeof(params)} call = { .jsonrpc = "2.0", .id = client.last_id, .method = request.method, .params = params };
+	(void)client.outbox.push(translator::encode(call, tmem).copy(mem));
 }
 
-macro void LspClient.notify(&self, String method, params)
+macro void send_notification(LspClient* client, String method, params)
 {
 	LspNotification{$Typeof(params)} notification = { .jsonrpc = "2.0", .method = method, .params = params };
-	(void)self.outbox.push(translator::encode(notification, tmem).copy(mem));
+	(void)client.outbox.push(translator::encode(notification, tmem).copy(mem));
 }
 
 fn void LspClient.cancel(&self, LspRequest request)
@@ -199,32 +195,33 @@ fn void LspClient.cancel(&self, LspRequest request)
 <*
  Asks something about a position in `doc`.
 
+ @param [&inout] client
  @param [&inout] doc
  @return "False if the server does not know the document"
 *>
-fn bool LspClient.request_at(&self, LspRequest request, Document* doc, BytePos pos)
+fn bool request_at(LspClient* client, LspRequest request, Document* doc, BytePos pos)
 {
-	if (!self.sync(doc)) return false;
-	self.request(request, (TextDocumentPositionParams){ .document.uri = doc.uri, .position = doc.get_lsp_position(pos) });
+	if (!sync_document(client, doc)) return false;
+	send_request(client, request, (TextDocumentPositionParams){ .document.uri = doc.uri, .position = doc.get_lsp_position(pos) });
 	return true;
 }
 
-<* @param [&inout] doc *>
-fn bool LspClient.request_symbols(&self, LspRequest request, Document* doc)
+fn bool request_symbols(LspClient* client, LspRequest request, Document* doc)
 {
-	if (!self.sync(doc)) return false;
-	self.request(request, (DocumentSymbolParams){ .text_document.uri = doc.uri });
+	if (!sync_document(client, doc)) return false;
+	send_request(client, request, (DocumentSymbolParams){ .text_document.uri = doc.uri });
 	return true;
 }
 
 <*
  Asks to format the lines of the selection, or all of `doc` without one.
 
+ @param [&inout] client
  @param [&inout] doc
 *>
-fn bool LspClient.request_format(&self, Document* doc)
+fn bool request_format(LspClient* client, Document* doc)
 {
-	if (!self.sync(doc)) return false;
+	if (!sync_document(client, doc)) return false;
 	FormattingOptions options = { .tab_size = config::settings.tab_size };
 	Cursor* cur = doc.primary_cursor();
 	if (cur.has_selection())
@@ -232,7 +229,7 @@ fn bool LspClient.request_format(&self, Document* doc)
 		// A selection of whole lines ends at the start of the next one.
 		BytePos end = cur.sel_end();
 		if (end == doc.get_line_start(end)) end--;
-		self.request(FORMAT_RANGE, (DocumentRangeFormattingParams){
+		send_request(client, FORMAT_RANGE, (DocumentRangeFormattingParams){
 			.text_document.uri = doc.uri,
 			.range = { doc.get_lsp_position(cur.sel_start()), doc.get_lsp_position(end) },
 			.options = options
@@ -240,9 +237,9 @@ fn bool LspClient.request_format(&self, Document* doc)
 	}
 	else
 	{
-		self.request(FORMAT, (DocumentFormattingParams){ .text_document.uri = doc.uri, .options = options });
+		send_request(client, FORMAT, (DocumentFormattingParams){ .text_document.uri = doc.uri, .options = options });
 	}
-	doc.format_id = self.last_id;
+	doc.format_id = client.last_id;
 	doc.format_version = doc.version;
 	return true;
 }
@@ -250,18 +247,19 @@ fn bool LspClient.request_format(&self, Document* doc)
 <*
  Sends the edits made since the last call, or opens the document if it is new.
 
+ @param [&inout] client
  @param [&inout] doc
  @return "False if the server does not know the document"
 *>
-fn bool LspClient.sync(&self, Document* doc) => @pool()
+fn bool sync_document(LspClient* client, Document* doc) => @pool()
 {
-	if (!self.is_ready) return false;
+	if (!client.is_ready) return false;
 	if (!doc.uri)
 	{
 		if (!is_c3_file(doc.filepath) || doc.table.len() > MAX_LSP_DOCUMENT_SIZE) return false;
 		doc.uri = get_file_uri(doc.filepath).copy(mem);
 		doc.version = 1;
-		self.notify("textDocument/didOpen", (DidOpenParams){
+		send_notification(client, "textDocument/didOpen", (DidOpenParams){
 			.document = { .uri = doc.uri, .language_id = "c3", .version = doc.version, .text = doc.table.get_text() }
 		});
 		doc.clear_pending_edits();
@@ -280,7 +278,7 @@ fn bool LspClient.sync(&self, Document* doc) => @pool()
 		foreach (&edit : doc.pending_edits) changes.push({ .range = &edit.range, .text = edit.text });
 	}
 	doc.version++;
-	self.notify("textDocument/didChange", (DidChangeParams){
+	send_notification(client, "textDocument/didChange", (DidChangeParams){
 		.document = { .uri = doc.uri, .version = doc.version },
 		.content_changes = changes.array_view()
 	});
@@ -288,16 +286,21 @@ fn bool LspClient.sync(&self, Document* doc) => @pool()
 	return true;
 }
 
-<* @param [&inout] doc *>
-fn void LspClient.did_save(&self, Document* doc) => @pool()
+<*
+ The server checks the project again, or loads it again if `doc` is its config.
+
+ @param [&inout] client
+*>
+fn void send_did_save(LspClient* client, Document* doc) => @pool()
 {
-	if (self.sync(doc)) self.notify("textDocument/didSave", (DidSaveParams){ .document.uri = doc.uri });
+	bool is_config = client.is_ready && core::config::is_project_config_file(doc.filepath);
+	if (!is_config && !sync_document(client, doc)) return;
+	send_notification(client, "textDocument/didSave", (DidSaveParams){ .document.uri = get_file_uri(doc.filepath) });
 }
 
-<* @param [&inout] doc *>
-fn void LspClient.close_document(&self, Document* doc) => @pool()
+fn void send_did_close(LspClient* client, Document* doc) => @pool()
 {
-	if (doc.uri && self.is_ready) self.notify("textDocument/didClose", (DidCloseParams){ .document.uri = doc.uri });
+	if (doc.uri && client.is_ready) send_notification(client, "textDocument/didClose", (DidCloseParams){ .document.uri = doc.uri });
 	doc.forget_server();
 }
 
@@ -307,39 +310,43 @@ fn String get_absolute_path(String path) => path.to_absolute_path(tmem) ?? path;
 
 fn String get_file_uri(String path) => uri::from_file_path(tmem, get_absolute_path(path)).to_raw_string(tmem);
 
-<* Handles everything the server sent. *>
-fn void Editor.poll_lsp(&self, LayoutMetrics* lm)
+<*
+ Handles everything the server sent.
+
+ @param [&inout] editor
+*>
+fn void poll_lsp(Editor* editor, LayoutMetrics* lm)
 {
-	if (!self.lsp.is_running) return;
-	while (try message = self.lsp.inbox.try_pop()) @pool()
+	if (!editor.lsp.is_running) return;
+	while (try message = editor.lsp.inbox.try_pop()) @pool()
 	{
 		defer message.free(mem);
 		if (!message)
 		{
-			self.restart_lsp();
+			restart_lsp(editor);
 			return;
 		}
-		self.handle_lsp_message(message, lm);
+		handle_lsp_message(editor, message, lm);
 	};
-	foreach (&tab : self.tabs) self.lsp.sync(&tab.doc);
+	foreach (&tab : editor.tabs) sync_document(&editor.lsp, &tab.doc);
 }
 
-fn void Editor.start_lsp(&self)
+fn void start_lsp(Editor* editor)
 {
-	if (catch err = self.lsp.start(self.workspace.root_dir)) self.show_status(string::tformat("C3LS FAILED TO START: %s", err));
+	if (catch err = start_client(&editor.lsp, editor.workspace.root_dir)) editor.show_status(string::tformat("C3LS FAILED TO START: %s", err));
 }
 
-fn void Editor.restart_lsp(&self)
+fn void restart_lsp(Editor* editor)
 {
-	bool ran_long = platform::get_time() - self.lsp.start_time > MIN_LSP_RESTART_SECONDS;
-	self.lsp.stop();
-	foreach (&tab : self.tabs) tab.doc.forget_server();
-	self.workspace.diagnostics.clear();
-	self.show_status(ran_long ? "C3LS CRASHED, RESTARTING" : "C3LS CRASHED");
-	if (ran_long) self.start_lsp();
+	bool ran_long = platform::get_time() - editor.lsp.start_time > MIN_LSP_RESTART_SECONDS;
+	stop_client(&editor.lsp);
+	foreach (&tab : editor.tabs) tab.doc.forget_server();
+	editor.workspace.diagnostics.clear();
+	editor.show_status(ran_long ? "C3LS CRASHED, RESTARTING" : "C3LS CRASHED");
+	if (ran_long) start_lsp(editor);
 }
 
-fn void Editor.handle_lsp_message(&self, String message, LayoutMetrics* lm)
+fn void handle_lsp_message(Editor* editor, String message, LayoutMetrics* lm)
 {
 	LspEnvelope? envelope = json::unmarshal(tmem, message, LspEnvelope);
 	if (catch envelope) return;
@@ -350,11 +357,11 @@ fn void Editor.handle_lsp_message(&self, String message, LayoutMetrics* lm)
 		case "textDocument/publishDiagnostics":
 			if (try found = json::unmarshal(tmem, message, LspNotification{PublishDiagnosticsParams}))
 			{
-				self.workspace.diagnostics.set(found.params.uri, found.params.diagnostics);
+				editor.workspace.diagnostics.set_diagnostics(found.params.uri, found.params.diagnostics);
 			}
 			return;
 		case "window/showMessage":
-			if (try shown = json::unmarshal(tmem, message, LspNotification{ShowMessageParams})) self.show_status(shown.params.message);
+			if (try shown = json::unmarshal(tmem, message, LspNotification{ShowMessageParams})) editor.show_status(shown.params.message);
 			return;
 		default:
 			return;
@@ -362,33 +369,37 @@ fn void Editor.handle_lsp_message(&self, String message, LayoutMetrics* lm)
 
 	foreach (request : LspRequest::values)
 	{
-		if (!envelope.id || self.lsp.pending[request.ordinal] != envelope.id) continue;
-		self.lsp.cancel(request);
+		if (!envelope.id || editor.lsp.pending[request.ordinal] != envelope.id) continue;
+		editor.lsp.cancel(request);
 		switch (request)
 		{
 			case INITIALIZE:
-				self.lsp.is_ready = true;
-				self.lsp.notify("initialized", (InitializedParams){});
+				editor.lsp.is_ready = true;
+				send_notification(&editor.lsp, "initialized", object::new_obj(tmem));
 			case COMPLETION:
-				self.show_completion(get_reply{CompletionResult}(message).items);
+				editor.show_completion(get_reply{CompletionResult}(message).items);
 			case RESOLVE:
-				self.autocomplete.set_info(envelope.id, get_reply{CompletionItem}(message).documentation.value);
+				editor.autocomplete.set_info(envelope.id, get_reply{CompletionItem}(message).documentation.value);
 			case DEFINITION:
 				LspLocation[] locations = get_reply{LspLocation[]}(message);
-				if (locations) self.goto_location(locations[0], lm);
+				if (locations && editor.modal.kind == NONE) goto_location(editor, locations[0], lm);
+			case REFERENCES:
+				show_references(editor, get_reply{LspLocation[]}(message));
+			case RENAME:
+				apply_rename(editor, get_reply{WorkspaceEdit}(message).documentChanges);
 			case HOVER:
-				self.show_hover(get_reply{HoverResult}(message).contents.value);
+				editor.show_hover(get_reply{HoverResult}(message).contents.value);
 			case SIGNATURE:
-				self.show_signature(get_reply{SignatureHelpResult}(message));
+				editor.show_signature(get_reply{SignatureHelpResult}(message));
 			case OUTLINE:
-				self.modal.set_outline(get_reply{DocumentSymbol[]}(message));
-				if (self.modal.kind == SYMBOL_OUTLINE) self.modal.update_outline_results(self.active_doc());
+				editor.modal.set_outline(get_reply{DocumentSymbol[]}(message));
+				if (editor.modal.kind == SYMBOL_OUTLINE) editor.modal.update_outline_results(editor.active_doc());
 			case NEXT_SYMBOL:
-				self.modal.set_outline(get_reply{DocumentSymbol[]}(message));
-				self.goto_next_symbol(lm);
+				editor.modal.set_outline(get_reply{DocumentSymbol[]}(message));
+				goto_next_symbol(editor, lm);
 			case FORMAT:
 			case FORMAT_RANGE:
-				self.apply_format(envelope.id, get_reply{TextEdit[]}(message), lm);
+				apply_format(editor, envelope.id, get_reply{TextEdit[]}(message), lm);
 		}
 		return;
 	}
@@ -400,12 +411,13 @@ fn Result get_reply(String message) <Result> @private
 	return json::unmarshal(tmem, message, LspReply{Result}).result ?? {};
 }
 
-fn void Editor.goto_location(&self, LspLocation location, LayoutMetrics* lm)
+fn void goto_location(Editor* editor, LspLocation location, LayoutMetrics* lm)
 {
 	Uri? target = uri::parse(tmem, location.uri);
 	if (catch target) return;
-	if (!self.open_file(target.path)) return;
-	Tab* tab = self.active_tab();
+	if (!open_file(editor, target.path)) return;
+	Tab* tab = editor.active_tab();
 	tab.goto_pos(tab.doc.get_pos_from_lsp(location.range.start), lm);
-	self.reset_cursor_blink();
+	editor.history.has_jumped = true;
+	editor.reset_cursor_blink();
 }

@@ -179,19 +179,19 @@ fn void git_marks_reach_the_end_of_a_long_diff() @test => @pool()
 	GitDiffStore git;
 	git.init();
 	defer git.hunks.free();
-	git.update(filepath);
+	update_git_marks(&git, filepath);
 	test::eq(git.hunks.len(), 1);
 	text.append("last\n");
 	text.insert_at(0, "first\n");
 	file::save(filepath, text.str_view())!!;
-	git.update(filepath);
+	update_git_marks(&git, filepath);
 	test::eq(git.get_status(0), GitLineStatus.ADDED);
 	test::eq(git.get_status(3001), GitLineStatus.ADDED);
 	DString every_other;
 	every_other.tinit();
 	for (int line = 0; line < 3000; line++) every_other.appendf("%s %d\n", line % 2 ? "line" : "changed", line);
 	file::save(filepath, every_other.str_view())!!;
-	git.update(filepath);
+	update_git_marks(&git, filepath);
 	test::eq(git.hunks.len(), 1500);
 	test::eq(git.get_status(2998), GitLineStatus.MODIFIED);
 }
@@ -228,17 +228,28 @@ fn void minimap_box_follows_the_mouse() @test => @pool()
 	}
 }
 
+fn void wait_for_runs(TerminalPanel* terminal)
+{
+	while (terminal.runs.len())
+	{
+		show_terminal_output(terminal);
+		thread::sleep(time::ms(5));
+	}
+}
+
 fn void long_output_reaches_the_terminal() @test => @pool()
 {
 	TerminalPanel panel;
 	panel.init();
 	defer panel.free();
-	panel.execute({ "seq", "100000" });
+	run_in_terminal(&panel, { "seq", "100000" });
+	wait_for_runs(&panel);
 	test::eq(panel.lines.len(), MAX_TERMINAL_LINES);
-	test::eq(panel.lines[^1], "100000");
-	panel.execute({ "cat" });
-	test::eq(panel.lines[^1], ">>> Running: cat");
-	panel.execute({ "c3ed-no-such-program" });
+	test::eq(panel.lines[^2], "100000");
+	run_in_terminal(&panel, { "cat" });
+	wait_for_runs(&panel);
+	test::eq(panel.lines[^1], ">>> Ended: cat");
+	run_in_terminal(&panel, { "c3ed-no-such-program" });
 	test::eq(panel.lines[^1], "Execution failed.");
 }
 
@@ -254,7 +265,7 @@ fn void every_file_changed_on_disk_is_asked_about() @test => @pool()
 	{
 		String filepath = dir.tappend(string::tformat("%d.txt", number))!!;
 		file::save(filepath, "disk")!!;
-		assert(ed.open_file(filepath));
+		assert(open_file(&ed, filepath));
 		ed.active_doc().insert_text("mine ");
 		ed.active_doc().last_disk_mtime = (Time)1;
 	}
@@ -262,14 +273,14 @@ fn void every_file_changed_on_disk_is_asked_about() @test => @pool()
 
 	for (int number = 0; number < 2; number++)
 	{
-		ed.poll_disk_changes(config::TIMING.file_watcher_interval);
+		poll_disk_changes(&ed, config::TIMING.file_watcher_interval);
 		test::eq(ed.modal.kind, ModalKind.CONFIRM_DISK_RELOAD);
 		test::eq(ed.pending_reload_tab_index, number);
 		test::eq(ed.pending_close_tab_index, -1);
-		ed.answer(YES);
+		answer_question(&ed, YES);
 		test::eq(ed.tabs[number].doc.table.get_text(), "disk");
 	}
-	ed.poll_disk_changes(config::TIMING.file_watcher_interval);
+	poll_disk_changes(&ed, config::TIMING.file_watcher_interval);
 	test::eq(ed.modal.kind, ModalKind.NONE);
 }
 
@@ -289,7 +300,7 @@ fn void suggestions_page_and_keep_their_documentation() @test
 	Autocomplete autocomplete;
 	autocomplete.init();
 	defer autocomplete.free();
-	for (int i = 0; i < 20; i++) autocomplete.add({ .label = string::tformat("item%d", i), .detail = "int" });
+	for (int idx = 0; idx < 20; idx++) autocomplete.add({ .label = string::tformat("item%d", idx), .detail = "int" });
 	autocomplete.list.move_page(1);
 	test::eq(autocomplete.list.get_selected().label, "item8");
 	autocomplete.list.move_page(1);
@@ -302,4 +313,112 @@ fn void suggestions_page_and_keep_their_documentation() @test
 	autocomplete.set_info(7, "Adds *things*.");
 	test::eq(autocomplete.list.get_selected().info.text, "Adds things.");
 	assert(autocomplete.list.get_selected().is_resolved);
+}
+
+fn void terminal_shows_output_without_waiting() @test @feat(!WIN32)
+{
+	TerminalPanel terminal;
+	terminal.init();
+	defer terminal.free();
+	run_in_terminal(&terminal, { "sh", "-c", "sleep 0.2; echo one; echo; echo two >&2" });
+	test::eq(terminal.runs.len(), 1);
+	test::eq(terminal.lines.len(), 1);
+	wait_for_runs(&terminal);
+	test::eq(terminal.lines.len(), 5);
+	test::eq(terminal.lines[1], "one");
+	test::eq(terminal.lines[2], "");
+	test::eq(terminal.lines[3], "two");
+	assert(terminal.lines[4].starts_with(">>> Ended: "));
+}
+
+fn void definition_waits_for_no_dialog() @test => @pool()
+{
+	Path dir = path::temp_directory(tmem)!!.tappend(string::tformat("c3ed_definition_%d", time::now()))!!;
+	path::mkdir(dir)!!;
+	defer (void)path::rmtree(dir);
+	String other = dir.tappend("other.c3")!!;
+	String target = dir.tappend("mine.c3")!!;
+	file::save(other, "other")!!;
+	String answer = string::tformat(`{"jsonrpc":"2.0","id":7,"result":[{"uri":"%s","range":{"start":{"line":0,"character":0},"end":{"line":0,"character":0}}}]}`, get_file_uri(other));
+	LayoutMetrics lm = { .visible_lines = 30, .visible_cols = 80 };
+	Editor ed;
+	ed.init(dir);
+	defer ed.free();
+	ed.open_untitled();
+	ed.active_doc().insert_text("mine");
+
+	request_close_tab(&ed, 0);
+	answer_question(&ed, YES);
+	ed.lsp.pending[LspRequest.DEFINITION.ordinal] = 7;
+	handle_lsp_message(&ed, answer, &lm);
+	test::eq(ed.tabs.len(), 1);
+	ed.modal.input.set_text(target);
+	finish_save_as(&ed);
+	test::eq((String)file::load(tmem, target)!!, "mine");
+
+	ed.lsp.pending[LspRequest.DEFINITION.ordinal] = 7;
+	handle_lsp_message(&ed, answer, &lm);
+	test::eq(ed.active_doc().table.get_text(), "other");
+}
+
+fn void a_full_disk_is_no_successful_save() @test @feat(LINUX) => @pool()
+{
+	Editor ed;
+	ed.init(".");
+	defer ed.free();
+	ed.open_untitled();
+	ed.active_doc().insert_text("mine");
+	assert(!save_document(&ed, ed.active_doc(), "/dev/full"));
+	assert(ed.active_doc().is_modified);
+	test::eq(ed.status, "SAVE FAILED: io::OUT_OF_SPACE");
+}
+
+fn void every_shortcut_is_listed_found_and_run() @test => @pool()
+{
+	LayoutMetrics lm = { .visible_lines = 20, .visible_cols = 80 };
+	Editor ed;
+	ed.init(".");
+	defer ed.free();
+	ed.open_untitled();
+	dispatch_command(&ed, SHOW_SHORTCUTS, &lm);
+	test::eq(ed.modal.picker.items.len(), EditorCommand::len - 1);
+	foreach (&item : ed.modal.picker.items) assert(item.label && item.keys, "%s", item.command);
+
+	test::eq(config::get_shortcut_text(OPEN_QUICK_OPEN), "Ctrl+O, Ctrl+P");
+	test::eq(config::get_shortcut_text(GO_BACK), "Ctrl+Alt+-, Alt+Left");
+	test::eq(config::get_shortcut_text(TAB_9), "Alt+9");
+	test::eq(config::resolve_key_command(P, { .ctrl, .shift }), EditorCommand.SHOW_SHORTCUTS);
+	test::eq(config::get_shortcut_text(RUN_THIS_FILE), "Ctrl+F5");
+
+	ed.modal.input.set_text("ctrl+shift+k");
+	ed.modal.update_shortcut_results();
+	test::eq(ed.modal.picker.items[0].command, EditorCommand.DELETE_LINE);
+	ed.modal.input.set_text("New tab");
+	ed.modal.update_shortcut_results();
+	open_picked_item(&ed, &lm);
+	test::eq(ed.tabs.len(), 2);
+	test::eq(ed.modal.kind, ModalKind.NONE);
+}
+
+fn void control_shift_up_and_down_extend_a_selection_or_add_cursors() @test => @pool()
+{
+	const KeyModifiers MODS = { .ctrl, .shift };
+	LayoutMetrics lm = { .visible_lines = 20, .visible_cols = 80 };
+	Editor ed;
+	ed.init(".");
+	defer ed.free();
+	ed.open_untitled("one two\nsix ten\nend\n");
+	Document* doc = ed.active_doc();
+	ed.modifiers = MODS;
+	doc.select(0, 3);
+	dispatch_command(&ed, config::resolve_key_command(DOWN, MODS), &lm);
+	test::eq(doc.table.get_slice(doc.primary_cursor().sel_start(), doc.primary_cursor().sel_end()), "one two\nsix");
+	dispatch_command(&ed, config::resolve_key_command(UP, MODS), &lm);
+	test::eq(doc.table.get_slice(doc.primary_cursor().sel_start(), doc.primary_cursor().sel_end()), "one");
+	test::eq(doc.cursors.len(), 1);
+
+	doc.set_cursor(0);
+	dispatch_command(&ed, config::resolve_key_command(DOWN, MODS), &lm);
+	test::eq(doc.cursors.len(), 2);
+	assert(!doc.has_selection());
 }

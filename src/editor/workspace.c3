@@ -1,5 +1,5 @@
 module c3ed;
-import std, lsp;
+import std, libc;
 
 <* `path` with a `~` at its start as the home folder. *>
 fn String resolve_path_string(String path)
@@ -11,55 +11,30 @@ fn String resolve_path_string(String path)
 	return path;
 }
 
-struct Diagnostic
+extern fn CInt fsync(Fd file) @private @feat(!WIN32);
+
+fn int close_flushed(void* arg) @private @feat(!WIN32)
 {
-	String uri;
-	LspRange range;
-	String message;
-	DiagnosticSeverity severity;
+	File file = { .file = arg };
+	fsync(file.fd());
+	(void)file.close();
+	return 0;
 }
 
-fn void Diagnostic.free(&self)
+<* Writes `text` to a file. Another thread waits for the disk, which may take seconds. *>
+fn void? write_file(String path, String text)
 {
-	self.uri.free(mem);
-	self.message.free(mem);
-}
-
-fn bool Diagnostic.is_at(&self, Document* doc, BytePos pos)
-{
-	if (self.uri != doc.uri) return false;
-	return pos >= doc.get_pos_from_lsp(self.range.start) && pos <= doc.get_pos_from_lsp(self.range.end);
-}
-
-struct DiagnosticStore
-{
-	List{Diagnostic} items;
-}
-
-fn void DiagnosticStore.clear(&self)
-{
-	foreach (&item : self.items) item.free();
-	self.items.clear();
-}
-
-<* Replaces the diagnostics of one file. *>
-fn void DiagnosticStore.set(&self, String uri, LspDiagnostic[] diagnostics)
-{
-	foreach_r (i, &old : self.items)
-	{
-		if (old.uri != uri) continue;
-		old.free();
-		self.items.remove_at(i);
-	}
-	foreach (&diagnostic : diagnostics)
-	{
-		self.items.push({
-			.uri = uri.copy(mem),
-			.range = diagnostic.range,
-			.message = diagnostic.message.copy(mem),
-			.severity = diagnostic.severity
-		});
-	}
+	File file = file::open(path, "wb")!;
+	defer catch (void)file.close();
+	io::write_all(&file, text)!;
+	os::native_fflush(file.file)!;
+	$if $feat(WIN32):
+		file.close()!;
+	$else
+		Thread flusher;
+		flusher.create(&close_flushed, file.file)!;
+		flusher.detach();
+	$endif
 }
 
 enum GitLineStatus : char
@@ -119,17 +94,17 @@ fn void GitDiffStore.add_hunk(&self, String header)
 	self.hunks.push({ max(0, new.start - 1), max(1, new.count), status });
 }
 
-fn void GitDiffStore.update(&self, String filepath) => @pool()
+fn void update_git_marks(GitDiffStore* store, String filepath) => @pool()
 {
 	$if !env::WIN32:
-		self.hunks.clear();
+		store.hunks.clear();
 		if (!config::settings.show_git_gutter || !file::exists(filepath) || is_binary_file(filepath)) return;
 
 		Process? git = spawn_reader({ "git", "--no-pager", "diff", "--no-color", "-U0", "--", filepath });
 		if (catch git) return;
 		git.@each_line(; line)
 		{
-			if (line.starts_with("@@ -")) self.add_hunk(line);
+			if (line.starts_with("@@ -")) store.add_hunk(line);
 		};
 	$endif
 }
@@ -142,7 +117,7 @@ struct Workspace
 	String root_dir;
 	List{String} files;
 	bool files_valid;
-	DiagnosticStore diagnostics;
+	PanelList diagnostics;
 	<* Seconds since the open files were last compared with the disk. *>
 	float watch_timer;
 }
@@ -151,7 +126,7 @@ fn void Workspace.init(&self, String root_dir)
 {
 	*self = { .root_dir = root_dir.copy(mem) };
 	self.files.init(mem, 512);
-	self.diagnostics.items.init(mem, 32);
+	self.diagnostics.init();
 }
 
 fn void Workspace.free(&self)
@@ -159,8 +134,7 @@ fn void Workspace.free(&self)
 	self.root_dir.free(mem);
 	self.invalidate_files();
 	self.files.free();
-	self.diagnostics.clear();
-	self.diagnostics.items.free();
+	self.diagnostics.free();
 }
 
 fn void Workspace.invalidate_files(&self)
@@ -170,46 +144,50 @@ fn void Workspace.invalidate_files(&self)
 	self.files_valid = false;
 }
 
-fn void Workspace.refresh_files(&self) => @pool()
+fn void refresh_files(Workspace* workspace) => @pool()
 {
-	self.invalidate_files();
-	self.add_files((Path)self.root_dir);
-	self.files_valid = true;
+	workspace.invalidate_files();
+	add_files(workspace, (Path)workspace.root_dir);
+	workspace.files_valid = true;
 }
 
-fn void Workspace.ensure_files(&self)
+fn void ensure_files(Workspace* workspace)
 {
-	if (!self.files_valid) self.refresh_files();
+	if (!workspace.files_valid) refresh_files(workspace);
 }
 
-<* Reloads the files that changed on disk, after asking if there are unsaved changes. *>
-fn void Editor.poll_disk_changes(&self, float dt)
-{
-	self.workspace.watch_timer += dt;
-	if (self.workspace.watch_timer < config::TIMING.file_watcher_interval) return;
-	self.workspace.watch_timer = 0;
+<*
+ Reloads the files that changed on disk, after asking if there are unsaved changes.
 
-	foreach (int i, &tab : self.tabs)
+ @param [&inout] editor
+*>
+fn void poll_disk_changes(Editor* editor, float dt)
+{
+	editor.workspace.watch_timer += dt;
+	if (editor.workspace.watch_timer < config::TIMING.file_watcher_interval) return;
+	editor.workspace.watch_timer = 0;
+
+	foreach (int idx, &tab : editor.tabs)
 	{
 		Document* doc = &tab.doc;
 		if (!doc.is_file_specified) continue;
 		Time? changed_at = file::last_modified(doc.filepath);
 		if (catch changed_at) continue;
 		bool is_changed = doc.last_disk_mtime && changed_at > doc.last_disk_mtime;
-		// One question at a time. This one waits for the next check.
-		if (is_changed && doc.is_modified && self.modal.kind.is_question) continue;
+		// Asked at the next check.
+		if (is_changed && doc.is_modified && editor.modal.kind.is_question) continue;
 		doc.last_disk_mtime = changed_at;
 		if (!is_changed) continue;
-		self.workspace.invalidate_files();
+		editor.workspace.invalidate_files();
 		if (doc.is_modified)
 		{
-			self.cancel_modal();
-			self.pending_reload_tab_index = i;
-			// It opens while typing, so Enter must not answer it yet.
-			self.modal.ask(CONFIRM_DISK_RELOAD, NONE);
+			editor.cancel_modal();
+			editor.pending_reload_tab_index = idx;
+			// No button is selected, so Enter does nothing.
+			editor.modal.ask(CONFIRM_DISK_RELOAD, NONE);
 			continue;
 		}
-		(void)tab.reload();
+		(void)reload_tab(tab);
 	}
 }
 
@@ -233,7 +211,7 @@ fn bool is_ignored_name(String name)
 fn bool is_binary_file(String path) => array::contains(BINARY_EXTENSIONS, ((Path)path).extension() ?? "");
 
 <* Adds the text files of `dir`, then those of its folders. *>
-fn void Workspace.add_files(&self, Path dir, int depth = 0) => @pool()
+fn void add_files(Workspace* workspace, Path dir, int depth = 0) => @pool()
 {
 	PathList? entries = path::ls(tmem, dir, no_symlinks: true, rebase: dir);
 	if (catch entries) return;
@@ -242,7 +220,7 @@ fn void Workspace.add_files(&self, Path dir, int depth = 0) => @pool()
 	sub_dirs.tinit();
 	foreach (entry : entries)
 	{
-		if (self.files.len() == MAX_WORKSPACE_FILES) return;
+		if (workspace.files.len() == MAX_WORKSPACE_FILES) return;
 		String filepath = entry;
 		if (is_ignored_name(filepath.file_tbasename() ?? filepath)) continue;
 		switch
@@ -250,9 +228,9 @@ fn void Workspace.add_files(&self, Path dir, int depth = 0) => @pool()
 			case path::is_dir(entry):
 				sub_dirs.push(entry);
 			case path::is_file(entry) && !is_binary_file(filepath):
-				self.files.push(filepath.copy(mem));
+				workspace.files.push(filepath.copy(mem));
 		}
 	}
 	if (depth == MAX_WORKSPACE_DEPTH) return;
-	foreach (sub_dir : sub_dirs) self.add_files(sub_dir, depth + 1);
+	foreach (sub_dir : sub_dirs) add_files(workspace, sub_dir, depth + 1);
 }

@@ -246,7 +246,7 @@ fn void MarkdownReader.add_row(&self)
 			container.is_shown = true;
 			continue;
 		}
-		for (sz i = conv::utf8_codepoints(container.marker); i >= 0; i--) self.out.add(" ");
+		for (sz idx = conv::utf8_codepoints(container.marker); idx >= 0; idx--) self.out.add(" ");
 	}
 }
 

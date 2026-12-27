@@ -153,6 +153,7 @@ struct TimingConfig
 	double grep_debounce_interval;
 	float status_duration;
 	float file_watcher_interval;
+	double backup_delay;
 	float page_hold_multiplier;
 	int max_page_speed;
 }
@@ -164,6 +165,7 @@ const TimingConfig TIMING = {
 	.grep_debounce_interval = 0.18,
 	.status_duration        = 2.0f,
 	.file_watcher_interval  = 1.0f,
+	.backup_delay           = 1.0,
 	.page_hold_multiplier   = 5.0f,
 	.max_page_speed         = 10
 };
@@ -196,83 +198,93 @@ const EditorSettings DEFAULT_SETTINGS = {
 EditorSettings settings = DEFAULT_SETTINGS;
 Theme theme = DEFAULT_THEME;
 
-enum EditorCommand
+enum EditorCommand : (String title)
 {
-	NONE,
-	MOVE_LEFT,
-	MOVE_RIGHT,
-	MOVE_UP,
-	MOVE_DOWN,
-	MOVE_WORD_LEFT,
-	MOVE_WORD_RIGHT,
-	MOVE_LINE_START,
-	MOVE_LINE_END,
-	MOVE_FILE_START,
-	MOVE_FILE_END,
-	PAGE_UP,
-	PAGE_DOWN,
-	JUMP_MATCHING_BRACKET,
-	ADD_CURSOR_ABOVE,
-	ADD_CURSOR_BELOW,
-	ADD_NEXT_OCCURRENCE,
-	SELECT_ALL,
-	SELECT_TO_TOP,
-	SELECT_TO_BOTTOM,
-	CLEAR_SELECTION,
-	INSERT_TAB,
-	OUTDENT,
-	BACKSPACE,
-	DELETE,
-	DELETE_WORD_LEFT,
-	DELETE_WORD_RIGHT,
-	ENTER,
-	DUPLICATE_LINE,
-	DELETE_LINE,
-	MOVE_LINE_UP,
-	MOVE_LINE_DOWN,
-	TOGGLE_COMMENT,
-	FORMAT,
-	TO_UPPERCASE,
-	TO_LOWERCASE,
-	COPY,
-	CUT,
-	PASTE,
-	UNDO,
-	REDO,
-	OPEN_FIND,
-	OPEN_REPLACE,
-	FIND_NEXT,
-	FIND_PREV,
-	OPEN_QUICK_OPEN,
-	OPEN_GLOBAL_GREP,
-	OPEN_GOTO_LINE,
-	OPEN_SYMBOL_OUTLINE,
-	GOTO_NEXT_SYMBOL,
-	GOTO_DEFINITION,
-	TRIGGER_AUTOCOMPLETE,
-	BUILD_PROJECT,
-	COMPILE_THIS_FILE,
-	RUN_PROJECT,
-	RUN_THIS_FILE,
-	TOGGLE_TERMINAL,
-	NEW_TAB,
-	CLOSE_TAB,
-	NEXT_TAB,
-	PREV_TAB,
-	TAB_1,
-	TAB_2,
-	TAB_3,
-	TAB_4,
-	TAB_5,
-	TAB_6,
-	TAB_7,
-	TAB_8,
-	TAB_9,
-	SAVE_FILE,
-	SAVE_AS,
-	QUIT,
-	ZOOM_IN,
-	ZOOM_OUT
+	NONE                  { "" },
+	MOVE_LEFT             { "Move left" },
+	MOVE_RIGHT            { "Move right" },
+	MOVE_UP               { "Move up" },
+	MOVE_DOWN             { "Move down" },
+	MOVE_WORD_LEFT        { "Move a word left" },
+	MOVE_WORD_RIGHT       { "Move a word right" },
+	MOVE_LINE_START       { "Go to the start of the line" },
+	MOVE_LINE_END         { "Go to the end of the line" },
+	MOVE_FILE_START       { "Go to the top of the file" },
+	MOVE_FILE_END         { "Go to the bottom of the file" },
+	PAGE_UP               { "Page up" },
+	PAGE_DOWN             { "Page down" },
+	JUMP_MATCHING_BRACKET { "Go to the matching bracket" },
+	ADD_CURSOR_ABOVE      { "Add a cursor above" },
+	ADD_CURSOR_BELOW      { "Add a cursor below" },
+	ADD_NEXT_OCCURRENCE   { "Select the next occurrence" },
+	SELECT_ALL            { "Select all" },
+	SELECT_TO_TOP         { "Select to the top" },
+	SELECT_TO_BOTTOM      { "Select to the bottom" },
+	CLEAR_SELECTION       { "Clear the selection" },
+	INSERT_TAB            { "Indent" },
+	OUTDENT               { "Outdent" },
+	BACKSPACE             { "Delete left" },
+	DELETE                { "Delete right" },
+	DELETE_WORD_LEFT      { "Delete a word left" },
+	DELETE_WORD_RIGHT     { "Delete a word right" },
+	ENTER                 { "New line" },
+	DUPLICATE_LINE        { "Duplicate line" },
+	DELETE_LINE           { "Delete line" },
+	MOVE_LINE_UP          { "Move line up" },
+	MOVE_LINE_DOWN        { "Move line down" },
+	TOGGLE_COMMENT        { "Toggle comment" },
+	FORMAT                { "Format file or selection" },
+	TO_UPPERCASE          { "Uppercase" },
+	TO_LOWERCASE          { "Lowercase" },
+	COPY                  { "Copy" },
+	CUT                   { "Cut" },
+	PASTE                 { "Paste" },
+	UNDO                  { "Undo" },
+	REDO                  { "Redo" },
+	OPEN_FIND             { "Find" },
+	OPEN_REPLACE          { "Replace" },
+	FIND_NEXT             { "Next match" },
+	FIND_PREV             { "Previous match" },
+	OPEN_QUICK_OPEN       { "Open file" },
+	OPEN_GLOBAL_GREP      { "Search in the project" },
+	OPEN_GOTO_LINE        { "Go to line" },
+	OPEN_SYMBOL_OUTLINE   { "Go to symbol" },
+	GOTO_NEXT_SYMBOL      { "Go to the next symbol" },
+	GOTO_DEFINITION       { "Go to definition" },
+	FIND_REFERENCES       { "Find references" },
+	NEXT_REFERENCE        { "Next reference" },
+	PREV_REFERENCE        { "Previous reference" },
+	RENAME                { "Rename symbol" },
+	GO_BACK               { "Go back" },
+	GO_FORWARD            { "Go forward" },
+	TRIGGER_AUTOCOMPLETE  { "Show suggestions" },
+	BUILD_PROJECT         { "Build project" },
+	COMPILE_THIS_FILE     { "Compile this file" },
+	RUN_PROJECT           { "Run project" },
+	RUN_THIS_FILE         { "Run this file" },
+	TOGGLE_TERMINAL       { "Toggle output" },
+	TOGGLE_PROBLEMS       { "Toggle problems" },
+	NEXT_PROBLEM          { "Next problem" },
+	PREV_PROBLEM          { "Previous problem" },
+	NEW_TAB               { "New tab" },
+	CLOSE_TAB             { "Close tab" },
+	NEXT_TAB              { "Next tab" },
+	PREV_TAB              { "Previous tab" },
+	TAB_1                 { "Go to tab 1" },
+	TAB_2                 { "Go to tab 2" },
+	TAB_3                 { "Go to tab 3" },
+	TAB_4                 { "Go to tab 4" },
+	TAB_5                 { "Go to tab 5" },
+	TAB_6                 { "Go to tab 6" },
+	TAB_7                 { "Go to tab 7" },
+	TAB_8                 { "Go to tab 8" },
+	TAB_9                 { "Go to tab 9" },
+	SAVE_FILE             { "Save" },
+	SAVE_AS               { "Save as" },
+	QUIT                  { "Quit" },
+	ZOOM_IN               { "Zoom in" },
+	ZOOM_OUT              { "Zoom out" },
+	SHOW_SHORTCUTS        { "Show shortcuts" }
 }
 
 bitstruct KeyModifiers : uint
@@ -290,6 +302,8 @@ struct KeyBinding
 }
 
 const KeyBinding[*] KEYBINDINGS = {
+	{ SHOW_SHORTCUTS, F1, { } },
+	{ SHOW_SHORTCUTS, P, { .ctrl, .shift } },
 	{ NEW_TAB, T, { .ctrl } },
 	{ CLOSE_TAB, W, { .ctrl } },
 	{ NEXT_TAB, TAB, { .ctrl } },
@@ -308,6 +322,9 @@ const KeyBinding[*] KEYBINDINGS = {
 	{ RUN_PROJECT, F5, { } },
 	{ RUN_THIS_FILE, F5, { .ctrl } },
 	{ TOGGLE_TERMINAL, BACKTICK, { .ctrl } },
+	{ TOGGLE_PROBLEMS, M, { .ctrl, .shift } },
+	{ NEXT_PROBLEM, F8, { } },
+	{ PREV_PROBLEM, F8, { .shift } },
 	{ SAVE_FILE, S, { .ctrl } },
 	{ SAVE_AS, S, { .ctrl, .shift } },
 	{ QUIT, Q, { .ctrl } },
@@ -322,6 +339,14 @@ const KeyBinding[*] KEYBINDINGS = {
 	{ FIND_NEXT, F3, { } },
 	{ FIND_PREV, F3, { .shift } },
 	{ GOTO_DEFINITION, F12, { } },
+	{ FIND_REFERENCES, F12, { .shift } },
+	{ NEXT_REFERENCE, F4, { } },
+	{ PREV_REFERENCE, F4, { .shift } },
+	{ RENAME, F2, { } },
+	{ GO_BACK, MINUS, { .ctrl, .alt } },
+	{ GO_BACK, LEFT, { .alt } },
+	{ GO_FORWARD, MINUS, { .ctrl, .shift } },
+	{ GO_FORWARD, RIGHT, { .alt } },
 	{ TRIGGER_AUTOCOMPLETE, SPACE, { .ctrl } },
 	{ UNDO, Z, { .ctrl } },
 	{ REDO, Y, { .ctrl } },
@@ -373,6 +398,49 @@ const KeyBinding[*] KEYBINDINGS = {
 	{ ZOOM_OUT, MINUS, { .ctrl } },
 	{ ZOOM_OUT, PAD_MINUS, { .ctrl } }
 };
+
+fn String get_key_name(Key key) @private
+{
+	switch (key)
+	{
+		case ESCAPE:     return "Escape";
+		case BACK_SPACE: return "Backspace";
+		case TAB:        return "Tab";
+		case SPACE:      return "Space";
+		case ENTER:      return "Enter";
+		case DELETE:     return "Delete";
+		case INSERT:     return "Insert";
+		case HOME:       return "Home";
+		case END:        return "End";
+		case PAGE_UP:    return "PageUp";
+		case PAGE_DOWN:  return "PageDown";
+		case UP:         return "Up";
+		case DOWN:       return "Down";
+		case LEFT:       return "Left";
+		case RIGHT:      return "Right";
+		case PAD_RETURN: return "Num Enter";
+		case PAD_PLUS:   return "Num +";
+		case PAD_MINUS:  return "Num -";
+		case F1..F25:    return string::tformat("F%d", key - Key.F1 + 1);
+		default:         return string::tformat("%c", ((char)key).to_upper());
+	}
+}
+
+<* The keys of a command, as in `Ctrl+O, Ctrl+P`. *>
+fn String get_shortcut_text(EditorCommand command)
+{
+	DString text = dstring::temp();
+	foreach (&binding : KEYBINDINGS)
+	{
+		if (binding.command != command) continue;
+		if (text.len()) text.append(", ");
+		if (binding.mods.ctrl) text.append("Ctrl+");
+		if (binding.mods.shift) text.append("Shift+");
+		if (binding.mods.alt) text.append("Alt+");
+		text.append(get_key_name(binding.key));
+	}
+	return text.str_view();
+}
 
 fn EditorCommand get_bound_command(Key key, KeyModifiers mods) @private
 {

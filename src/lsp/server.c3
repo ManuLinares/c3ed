@@ -1,4 +1,4 @@
-<* The part of c3ls that `c3ed --lsp` runs. c3ls declares `CliArgs` next to its `main`, which c3ed leaves out. *>
+<* The part of c3ls that `c3ed --lsp` runs. *>
 module lsp;
 import std;
 
